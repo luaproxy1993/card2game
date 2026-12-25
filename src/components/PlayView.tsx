@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -6,6 +6,7 @@ import {
   Download,
   Film,
   HeartPulse,
+  Box,
   Menu,
   Play,
   RotateCcw,
@@ -25,6 +26,10 @@ import {
   type BustBounds,
 } from '../lib/sbsAlpha';
 import { mountStagePan } from '../lib/stagePan';
+import type { SplatOrbitTarget } from './SplatStage';
+
+const SplatStage = lazy(() => import('./SplatStage'));
+const SPLAT_PREF_KEY = 'c2g:3dgs-enabled';
 import type { GamePackage, HudThemeId, LogEntry, StatDeltaToast } from '../types';
 
 interface Props {
@@ -80,6 +85,15 @@ export const PlayView: React.FC<Props> = ({
 
   const sceneRef = useRef<HTMLDivElement | null>(null);
   const panHandleRef = useRef<HTMLButtonElement | null>(null);
+  const splatOrbitRef = useRef<SplatOrbitTarget>({ yaw: 0, pitch: 0 });
+  const [splatEnabled, setSplatEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SPLAT_PREF_KEY) !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [splatFailed, setSplatFailed] = useState(false);
   const bgImgRef = useRef<HTMLImageElement | null>(null);
   const bgVideoRef = useRef<HTMLVideoElement | null>(null);
   const bustRef = useRef<HTMLImageElement | null>(null);
@@ -97,6 +111,25 @@ export const PlayView: React.FC<Props> = ({
     game.cast.find((c) => c.id === game.activeCastId) || game.cast[0];
   const bustUrl = activeCast?.bustUrl || game.portraitUrl;
   const sceneLoopUrl = currentLoc?.idleLoopUrl || '';
+  const splatUrl = currentLoc?.splatUrl || '';
+  const showSplat = Boolean(splatUrl && splatEnabled && !splatFailed);
+
+  useEffect(() => {
+    setSplatFailed(false);
+    splatOrbitRef.current = { yaw: 0, pitch: 0 };
+  }, [splatUrl, splatEnabled]);
+
+  const toggleSplat = useCallback(() => {
+    setSplatEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SPLAT_PREF_KEY, next ? '1' : '0');
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }, []);
   const sbsUrl =
     !game.pixverseVideoUrl && activeCast?.idleLoopUrl ? activeCast.idleLoopUrl : '';
 
@@ -256,9 +289,16 @@ export const PlayView: React.FC<Props> = ({
       roomKey: `${game.id}:${currentLoc?.id || 'default'}`,
       getBackgrounds: () => [bgImgRef.current, bgVideoRef.current],
       getActors: () => [bustRef.current, sbsCanvasRef.current, pixverseVideoRef.current],
+      allowOrbit: showSplat,
+      onOrbit: showSplat
+        ? (yaw, pitch) => {
+            splatOrbitRef.current.yaw = yaw;
+            splatOrbitRef.current.pitch = pitch;
+          }
+        : undefined,
     });
     return () => pan.dispose();
-  }, [game.id, currentLoc?.id, bgUrl, sceneLoopUrl, sbsUrl, bustUrl, game.pixverseVideoUrl]);
+  }, [game.id, currentLoc?.id, bgUrl, sceneLoopUrl, sbsUrl, bustUrl, game.pixverseVideoUrl, showSplat]);
 
   const themeVars = buildThemeStyle(game.hudTheme);
 
@@ -335,6 +375,17 @@ export const PlayView: React.FC<Props> = ({
             playsInline
             preload="auto"
           />
+        )}
+
+        {showSplat && (
+          <Suspense fallback={null}>
+            <SplatStage
+              key={splatUrl}
+              url={splatUrl}
+              orbitRef={splatOrbitRef}
+              onError={() => setSplatFailed(true)}
+            />
+          </Suspense>
         )}
 
         {/* Layer 2: Character transparent bust / SBS packed-alpha video */}
@@ -676,6 +727,29 @@ export const PlayView: React.FC<Props> = ({
               <div className="play-sheet-body">
                 {menuSub === 'home' && (
                   <>
+                    {splatUrl && (
+                      <button
+                        type="button"
+                        className="play-row"
+                        onClick={toggleSplat}
+                      >
+                        <span className="play-row-icon">
+                          <Box size={18} />
+                        </span>
+                        <span className="play-row-text">
+                          <span>3DGS 空间场景：{splatEnabled && !splatFailed ? '开' : '关'}</span>
+                          <small>
+                            {splatFailed
+                              ? '当前设备不支持 WebGL2 或资源加载失败，已自动回退 2D'
+                              : splatEnabled
+                                ? '拖动画面可环顾 3D 空间，低配设备可切回 2D'
+                                : '已切回 2D 静图/循环模式，点击重新开启 3DGS'}
+                          </small>
+                        </span>
+                        <ChevronRight size={18} className="play-row-arrow" />
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       className="play-row"

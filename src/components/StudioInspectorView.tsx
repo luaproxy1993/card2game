@@ -620,6 +620,16 @@ export const StudioInspectorView: React.FC<Props> = ({
                           onChange={(e) => updateScene(idx, { description: e.target.value })}
                         />
                       </div>
+                      <div className="ins-field">
+                        <label>3DGS 场景地址（可选，支持 .spz / .splat / .ply）</label>
+                        <input
+                          placeholder="https://.../scene.spz 或 showcase/.../scene.splat"
+                          value={loc.splatUrl || ''}
+                          onChange={(e) =>
+                            updateScene(idx, { splatUrl: e.target.value.trim() || undefined })
+                          }
+                        />
+                      </div>
                       <div className="scene-foot">
                         <span>ID: {loc.id}</span>
                         {draft.locations.length > 1 && (

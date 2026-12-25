@@ -21,7 +21,7 @@ description: 把用户给的任意素材（角色卡、小说片段、设定、�
    - 角色立绘：半身或全身，干净背景，导出 WebP。
    - 角色动态循环：左右并排的 SBS 视频（左半边 RGB，右半边 alpha 蒙版），写到 `cast[].idleLoopUrl`，并设 `idleKind: "sbs"`。动作要小、符合人设：轻微呼吸、偶尔眨眼、很淡的笑意；不要大幅转身或夸张表情。
    - 场景：静态底图 `backdropUrl`，可选场景循环 `locations[].idleLoopUrl`。
-   - 3DGS：如果用户提供了场景照片或视频，并且本机有可用的 3DGS 重建流程，生成 `.splat` / `.ply`，把可访问的 URL 写到 `locations[].splatUrl`。播放器会忽略不认识的字段，所以这不会破坏游戏；没有就不要编造。
+   - 3DGS：播放器已正式支持实时 WebGL2 3DGS 空间渲染（支持 `.spz` / `.splat` / `.ply`，无需 COOP/COEP）。如果用户提供了场景照片或视频，且本机可重建为紧凑的 `.spz` / `.splat` / `.ply`（建议 <= 3–5 MB），把可访问 URL 写到 `locations[].splatUrl`，播放时会自动在透明角色立绘后方渲染可拖动环顾的 3D 空间，并在加载期间或低配设备上平滑回退 2D 底图；没有就不要编造。
 5. **自检**：`node scripts/push-game.mjs game.json --check`
 6. **交付**（二选一）：
    - 推送拿短链：`node scripts/push-game.mjs game.json`，保存输出的 `id` 与 `editToken`。
@@ -101,7 +101,7 @@ description: 把用户给的任意素材（角色卡、小说片段、设定、�
 - 必填：`title`、`characterName`、`locations`（至少 1 个，建议 2-4 个）。
 - `hudTheme`：`obsidian_gold` · `parchment_ink` · `daylight_glass` · `slate_dossier` · `astral_velvet` · `neon_noir` · `crimson_court` · `market_amber`。
 - 图片和视频请用 https URL，或相对路径。整个包必须小于 1.5 MB，不要内嵌大体积 base64。
-- `splatUrl` 是可选的 3DGS 场景引用。
+- `splatUrl` 是可选的 3DGS 场景地址（支持 `.spz` / `.splat` / `.ply`），播放器已实时支持渲染并在 `☰` 菜单提供开关。
 
 ## 3. 中文文案硬性规范
 

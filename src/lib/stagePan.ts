@@ -1,4 +1,5 @@
 // SDW-1828 Drag-to-Pan Parallax — ported faithfully from DokiWorlds-Mobile-Pan (pan.js)
+// Extended to harmonize 3DGS constrained camera orbit (yaw/pitch) with foreground actor parallax.
 const views = new Map<string, number>();
 const clamp = (x: number, limit: number) => Math.max(-limit, Math.min(limit, x));
 
@@ -13,6 +14,10 @@ export interface StagePanOptions {
   getActors: () => Array<HTMLImageElement | HTMLCanvasElement | HTMLVideoElement | null>;
   /** Storage key per game + location so camera fraction persists per room. */
   roomKey: string;
+  /** When true (e.g. 3DGS scene active), allow dragging anywhere in the upper stage even if 2D bg has no overflow. */
+  allowOrbit?: boolean;
+  /** Optional callback receiving normalized orbit target yaw in [-1, 1], pitch in [-1, 1]. */
+  onOrbit?: (yawNorm: number, pitchNorm: number) => void;
 }
 
 export interface StagePanController {
@@ -21,7 +26,7 @@ export interface StagePanController {
 }
 
 export function mountStagePan(opts: StagePanOptions): StagePanController {
-  const { stage, handle, getBackgrounds, getActors, roomKey } = opts;
+  const { stage, handle, getBackgrounds, getActors, roomKey, allowOrbit = false, onOrbit } = opts;
   const storageKey = 'c2g1828:pan:' + roomKey;
   const reduced =
     typeof window !== 'undefined' &&
@@ -37,7 +42,9 @@ export function mountStagePan(opts: StagePanOptions): StagePanController {
   }
 
   const view = { x: 0, background: 0 };
+  const orbit = { yaw: views.get(roomKey) || 0, pitch: 0 };
   let width = 0;
+  let height = 0;
   let limit = 0;
   let pointer: { id: number; x: number; y: number; drag?: boolean } | null = null;
   let animation = 0;
@@ -59,6 +66,9 @@ export function mountStagePan(opts: StagePanOptions): StagePanController {
     const bgs = getBackgrounds();
     for (const bg of bgs) {
       if (bg) bg.style.translate = `${view.background}px 0`;
+    }
+    if (onOrbit) {
+      onOrbit(orbit.yaw, orbit.pitch);
     }
   }
 
@@ -83,14 +93,25 @@ export function mountStagePan(opts: StagePanOptions): StagePanController {
     if (!w || !h) return;
     if (pointer && width !== w) finish();
     width = w;
+    height = h;
     limit = Number.isFinite(span) && span > w ? Math.max(0, (span - w) / 2 - 1) : 0;
     view.background = (views.get(roomKey) || 0) * limit;
+    orbit.yaw = views.get(roomKey) || 0;
     paint();
   }
 
-  function shift(dx: number) {
-    view.background = clamp(view.background + dx * 5.5, limit);
-    if (limit > 0) views.set(roomKey, view.background / limit);
+  function shift(dx: number, dy = 0) {
+    if (limit > 0) {
+      view.background = clamp(view.background + dx * 5.5, limit);
+      views.set(roomKey, view.background / limit);
+      orbit.yaw = view.background / limit;
+    } else if (allowOrbit && width > 0) {
+      orbit.yaw = clamp(orbit.yaw + (dx / (width * 0.35)), 1);
+      views.set(roomKey, orbit.yaw);
+    }
+    if (allowOrbit && height > 0 && dy !== 0) {
+      orbit.pitch = clamp(orbit.pitch + (dy / (height * 0.35)), 1);
+    }
   }
 
   function persist() {
@@ -144,6 +165,7 @@ export function mountStagePan(opts: StagePanOptions): StagePanController {
     if (x < 22 || box.width - x < 22) return false;
     // Don't start pan inside the lower reading zone if user is trying to scroll speech
     if (y > box.height * 0.62) return false;
+    if (allowOrbit) return true;
     if (!pixel) return true;
 
     const actors = getActors();
@@ -192,11 +214,9 @@ export function mountStagePan(opts: StagePanOptions): StagePanController {
           return true;
         }
       } catch {
-        // Cross-origin tainted canvas fallback: allow drag within actor bounding box
         return true;
       }
     }
-    // Also allow panning on the upper clear stage when no alpha actor hit
     return limit > 0;
   }
 
@@ -225,13 +245,14 @@ export function mountStagePan(opts: StagePanOptions): StagePanController {
     const dy = e.clientY - pointer.y;
     if (!pointer.drag) {
       if (Math.max(Math.abs(dx), Math.abs(dy)) < 5) return;
-      if (Math.abs(dx) <= Math.abs(dy) * 1.15) return finish();
+      if (!allowOrbit && Math.abs(dx) <= Math.abs(dy) * 1.15) return finish();
       pointer.drag = true;
       handle.classList.add('dragging');
     }
     pointer.x = e.clientX;
+    pointer.y = e.clientY;
     const next = clamp(view.x + dx, width * 0.1);
-    shift(next - view.x);
+    shift(dx, allowOrbit ? dy : 0);
     view.x = next;
     cancelAnimationFrame(draw);
     draw = requestAnimationFrame(paint);
@@ -253,7 +274,7 @@ export function mountStagePan(opts: StagePanOptions): StagePanController {
     const e = ev as KeyboardEvent;
     if (!width || pointer || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
     e.preventDefault();
-    shift((e.key === 'ArrowLeft' ? -1 : 1) * width * 0.05);
+    shift((e.key === 'ArrowLeft' ? -1 : 1) * width * 0.05, 0);
     paint();
     persist();
   });

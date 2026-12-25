@@ -16,6 +16,7 @@ interface RawCatalogScene {
   atmosphere: string;
   background: string;
   idleLoop?: string;
+  splatUrl?: string;
 }
 
 interface RawCatalogCast {
@@ -94,6 +95,7 @@ function convertCatalogItem(raw: RawCatalogGame): GamePackage {
     atmosphere: s.atmosphere || '',
     backdropUrl: assetPath(s.background),
     idleLoopUrl: s.idleLoop ? assetPath(s.idleLoop) : undefined,
+    splatUrl: s.splatUrl ? assetPath(s.splatUrl) : undefined,
   }));
 
   const cast: CastMember[] = (raw.cast || []).map((c) => ({

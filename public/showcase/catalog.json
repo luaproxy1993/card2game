@@ -13,7 +13,8 @@
         "description": "高耸哥特石砌大礼堂，星空穹顶下悬浮暖金烛火，左侧尖拱高窗透入冷钢蓝丁达尔光束，长桌摆着黄铜杯盘，石板地面，无人。",
         "atmosphere": "庄重期待",
         "background": "showcase/game-0d2c41dc/bg_scene_1.webp",
-        "idleLoop": "showcase/game-0d2c41dc/loop_great_hall.mp4"
+        "idleLoop": "showcase/game-0d2c41dc/loop_great_hall.mp4",
+        "splatUrl": "showcase/game-0d2c41dc/scene_1.splat"
       },
       {
         "id": "scene_2",

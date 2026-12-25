@@ -52,11 +52,33 @@
   z-index: 1;
 }
 
+/* Layer 1b: Optional WebGL2 3DGS spatial backdrop (cross-fades over 2D once ready) */
+.play-splat-stage {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 2;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.65s ease;
+}
+
+.play-splat-stage.is-ready {
+  opacity: 1;
+}
+
+.play-splat-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
 /* Layer 2: Character transparent bust / SBS packed-alpha canvas */
 .play-actor {
   position: absolute;
   inset: 0;
-  z-index: 2;
+  z-index: 3;
   pointer-events: none;
   overflow: clip;
 }

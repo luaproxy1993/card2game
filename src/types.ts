@@ -45,6 +45,8 @@ export interface LocationDef {
   backdropUrl?: string;
   /** Scene idle loop video, played over the still backdrop. */
   idleLoopUrl?: string;
+  /** Optional 3D Gaussian Splatting scene URL (.spz / .splat / .ply). */
+  splatUrl?: string;
 }
 
 export interface InventoryItem {
