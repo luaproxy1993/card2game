@@ -16,6 +16,7 @@ interface Props {
   onChangeTheme: (theme: HudThemeId) => void;
   onTriggerPixverse: () => Promise<void>;
   onOpenEditor: () => void;
+  onOpenStudio: () => void;
   onOpenSaves: () => void;
   onOpenShare: () => void;
   onOpenApi: () => void;
@@ -35,6 +36,7 @@ export const PlayView: React.FC<Props> = ({
   onChangeTheme,
   onTriggerPixverse,
   onOpenEditor,
+  onOpenStudio,
   onOpenSaves,
   onOpenShare,
   onOpenApi,
@@ -352,11 +354,22 @@ export const PlayView: React.FC<Props> = ({
                     className="play-sheet-row"
                     onClick={() => {
                       setSheet(null);
+                      onOpenStudio();
+                    }}
+                  >
+                    <Sliders size={16} />
+                    <span>打开线上修改页（拆解后台结构 & 源码）</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="play-sheet-row"
+                    onClick={() => {
+                      setSheet(null);
                       onOpenEditor();
                     }}
                   >
                     <Sliders size={16} />
-                    <span>在线修改（立绘 / 设定 / 数值 / 地点 / 口吻）</span>
+                    <span>快捷抽屉修改（不离开当前回合）</span>
                   </button>
                   <button
                     type="button"

@@ -2,8 +2,13 @@ name = "card2game-sponsor-proxy"
 main = "index.js"
 compatibility_date = "2026-01-01"
 
-# Optional: bind a KV namespace named RATE_LIMIT_KV for strict global per-IP daily rate limiting.
-# If omitted, the worker automatically falls back to Cloudflare's built-in Cache API.
+# Bind a KV namespace named GAMES_KV to enable real short links (?g=<id> & ?studio=<id>&token=<editToken>):
+#   npx wrangler kv namespace create GAMES_KV
+# [[kv_namespaces]]
+# binding = "GAMES_KV"
+# id = "replace-with-your-games-kv-id"
+
+# Optional: bind RATE_LIMIT_KV for strict global per-IP daily caps (falls back to Cache API if omitted).
 # [[kv_namespaces]]
 # binding = "RATE_LIMIT_KV"
-# id = "replace-with-your-kv-namespace-id"
+# id = "replace-with-your-rate-limit-kv-id"

@@ -1,15 +1,17 @@
 /**
- * Card2Game Sponsor Proxy ("宴请四方"安全代理)
- * - Proxies POST /api/chat -> DeepSeek /v1/chat/completions
- * - Proxies POST /api/pixverse -> PixVerse visual generation API
- * - Keeps DEEPSEEK_API_KEY and PIXVERSE_API_KEY strictly in Cloudflare Secrets
- * - Locks CORS to https://luaproxy1993.github.io and http://localhost:*
- * - Enforces model allowlist, max_tokens <= 1200, and per-IP daily caps
+ * Card2Game Sponsor Proxy + Short-Link Store ("宴请四方"安全代理 + 短链持久化)
+ * - POST /api/chat        -> DeepSeek /v1/chat/completions (per-IP daily cap)
+ * - POST /api/pixverse    -> PixVerse visual generation (per-IP daily cap)
+ * - POST /api/games       -> Publish GamePackage to GAMES_KV, returns { id, editToken }
+ * - GET  /api/games/:id   -> Fetch public GamePackage JSON (strips editToken)
+ * - PUT  /api/games/:id   -> Update GamePackage JSON (verifies X-Edit-Token)
  */
 
 const ALLOWED_MODELS = new Set(['deepseek-chat', 'deepseek-reasoner']);
 const DAILY_CHAT_LIMIT = 60;
 const DAILY_PIXVERSE_LIMIT = 3;
+const DAILY_PUBLISH_LIMIT = 20;
+const MAX_GAME_BYTES = 1500000; // 1.5 MB
 
 function isAllowedOrigin(origin) {
   if (!origin) return false;
@@ -23,8 +25,8 @@ function corsHeaders(origin) {
     'Access-Control-Allow-Origin': isAllowedOrigin(origin)
       ? origin
       : 'https://luaproxy1993.github.io',
-    'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, X-Edit-Token',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
@@ -40,7 +42,15 @@ function jsonResponse(body, status, origin) {
   });
 }
 
-// Per-IP daily rate limiter using Cloudflare KV if bound, otherwise Cache API fallback
+function randomCode(len = 8) {
+  const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+  const bytes = new Uint8Array(len);
+  crypto.getRandomValues(bytes);
+  let out = '';
+  for (let i = 0; i < len; i++) out += alphabet[bytes[i] % alphabet.length];
+  return out;
+}
+
 async function checkAndIncrementQuota(request, env, bucket, limit) {
   const ip =
     request.headers.get('CF-Connecting-IP') ||
@@ -57,7 +67,6 @@ async function checkAndIncrementQuota(request, env, bucket, limit) {
     return { allowed: true, count: count + 1, limit };
   }
 
-  // Fallback: Cloudflare Cache API (zero extra bindings required)
   const cache = caches.default;
   const cacheKey = new Request(`https://quota.card2game.internal/${encodeURIComponent(key)}`);
   const cached = await cache.match(cacheKey);
@@ -65,9 +74,7 @@ async function checkAndIncrementQuota(request, env, bucket, limit) {
   if (count >= limit) return { allowed: false, count, limit };
   await cache.put(
     cacheKey,
-    new Response(String(count + 1), {
-      headers: { 'Cache-Control': 'max-age=86400' },
-    })
+    new Response(String(count + 1), { headers: { 'Cache-Control': 'max-age=86400' } })
   );
   return { allowed: true, count: count + 1, limit };
 }
@@ -78,7 +85,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === 'OPTIONS') {
-      if (!isAllowedOrigin(origin)) {
+      if (origin && !isAllowedOrigin(origin)) {
         return new Response('Forbidden origin', { status: 403 });
       }
       return new Response(null, { status: 204, headers: corsHeaders(origin) });
@@ -88,40 +95,113 @@ export default {
       return jsonResponse({ error: 'Origin not allowed' }, 403, origin);
     }
 
+    // --- Short-link Game Store: POST /api/games ---
+    if (url.pathname === '/api/games' && request.method === 'POST') {
+      if (!env.GAMES_KV) {
+        return jsonResponse({ error: 'GAMES_KV namespace not bound on worker' }, 503, origin);
+      }
+      const quota = await checkAndIncrementQuota(request, env, 'publish', DAILY_PUBLISH_LIMIT);
+      if (!quota.allowed) {
+        return jsonResponse({ error: '今日发布短链次数已达上限，请明天再试。' }, 429, origin);
+      }
+      const text = await request.text();
+      if (text.length > MAX_GAME_BYTES) {
+        return jsonResponse({ error: '游戏包超过 1.5 MB 限制，请压缩立绘后再发布。' }, 413, origin);
+      }
+      let game;
+      try {
+        game = JSON.parse(text);
+      } catch {
+        return jsonResponse({ error: 'Invalid JSON body' }, 400, origin);
+      }
+      if (!game || typeof game !== 'object' || !game.title) {
+        return jsonResponse({ error: 'Missing required game.title' }, 400, origin);
+      }
+      const id = randomCode(8);
+      const editToken = randomCode(24);
+      const record = {
+        id,
+        editToken,
+        updatedAt: Date.now(),
+        game: { ...game, id },
+      };
+      await env.GAMES_KV.put(`game:${id}`, JSON.stringify(record));
+      return jsonResponse({ id, editToken }, 201, origin);
+    }
+
+    // --- Short-link Game Store: GET / PUT /api/games/:id ---
+    const gameMatch = url.pathname.match(/^\/api\/games\/([a-z0-9_-]{4,24})$/i);
+    if (gameMatch) {
+      if (!env.GAMES_KV) {
+        return jsonResponse({ error: 'GAMES_KV namespace not bound on worker' }, 503, origin);
+      }
+      const id = gameMatch[1];
+      const raw = await env.GAMES_KV.get(`game:${id}`);
+      if (!raw) {
+        return jsonResponse({ error: 'Game not found' }, 404, origin);
+      }
+      const record = JSON.parse(raw);
+
+      if (request.method === 'GET') {
+        return jsonResponse({ id: record.id, updatedAt: record.updatedAt, game: record.game }, 200, origin);
+      }
+
+      if (request.method === 'PUT') {
+        const token = request.headers.get('X-Edit-Token') || '';
+        if (!token || token !== record.editToken) {
+          return jsonResponse({ error: 'Invalid or missing X-Edit-Token' }, 403, origin);
+        }
+        const text = await request.text();
+        if (text.length > MAX_GAME_BYTES) {
+          return jsonResponse({ error: '游戏包超过 1.5 MB 限制' }, 413, origin);
+        }
+        let nextGame;
+        try {
+          nextGame = JSON.parse(text);
+        } catch {
+          return jsonResponse({ error: 'Invalid JSON body' }, 400, origin);
+        }
+        const updated = {
+          ...record,
+          updatedAt: Date.now(),
+          game: { ...nextGame, id },
+        };
+        await env.GAMES_KV.put(`game:${id}`, JSON.stringify(updated));
+        return jsonResponse({ id, updatedAt: updated.updatedAt, ok: true }, 200, origin);
+      }
+
+      return jsonResponse({ error: 'Method not allowed' }, 405, origin);
+    }
+
     if (request.method !== 'POST') {
       return jsonResponse({ error: 'Method not allowed' }, 405, origin);
     }
 
+    // --- DeepSeek Chat Proxy ---
     if (url.pathname === '/api/chat') {
       if (!env.DEEPSEEK_API_KEY) {
         return jsonResponse({ error: 'DEEPSEEK_API_KEY not configured on worker' }, 503, origin);
       }
-
       const quota = await checkAndIncrementQuota(request, env, 'chat', DAILY_CHAT_LIMIT);
       if (!quota.allowed) {
         return jsonResponse(
-          {
-            error: `今日免费请客额度（${quota.limit} 次/IP）已用完，可在「API 设置」填入自己的 Key 继续畅玩。`,
-          },
+          { error: `今日免费请客额度（${quota.limit} 次/IP）已用完，可在「API 设置」填入自己的 Key 继续畅玩。` },
           429,
           origin
         );
       }
-
       let payload;
       try {
         payload = await request.json();
       } catch {
         return jsonResponse({ error: 'Invalid JSON body' }, 400, origin);
       }
-
       const model = ALLOWED_MODELS.has(payload.model) ? payload.model : 'deepseek-chat';
       const maxTokens = Math.min(Math.max(128, Number(payload.max_tokens) || 900), 1200);
       const messages = Array.isArray(payload.messages) ? payload.messages.slice(-16) : [];
       if (messages.length === 0) {
         return jsonResponse({ error: 'messages is required' }, 400, origin);
       }
-
       const upstream = await fetch('https://api.deepseek.com/v1/chat/completions', {
         method: 'POST',
         headers: {
@@ -135,7 +215,6 @@ export default {
           temperature: typeof payload.temperature === 'number' ? payload.temperature : 0.8,
         }),
       });
-
       const bodyText = await upstream.text();
       return new Response(bodyText, {
         status: upstream.status,
@@ -147,37 +226,31 @@ export default {
       });
     }
 
+    // --- PixVerse Visual Proxy ---
     if (url.pathname === '/api/pixverse') {
       if (!env.PIXVERSE_API_KEY) {
         return jsonResponse({ error: 'PIXVERSE_API_KEY not configured on worker' }, 503, origin);
       }
-
       const quota = await checkAndIncrementQuota(request, env, 'pixverse', DAILY_PIXVERSE_LIMIT);
       if (!quota.allowed) {
         return jsonResponse(
-          {
-            error: `今日免费动态画面额度（${quota.limit} 次/IP）已用完，明天再试或自行部署代理。`,
-          },
+          { error: `今日免费动态画面额度（${quota.limit} 次/IP）已用完，明天再试或自行部署代理。` },
           429,
           origin
         );
       }
-
       let payload;
       try {
         payload = await request.json();
       } catch {
         return jsonResponse({ error: 'Invalid JSON body' }, 400, origin);
       }
-
       const prompt = String(payload.prompt || '').trim().slice(0, 600);
       if (!prompt) {
         return jsonResponse({ error: 'prompt is required' }, 400, origin);
       }
-
       const endpoint =
         env.PIXVERSE_ENDPOINT || 'https://app-api.pixverse.ai/openapi/v2/video/text/generate';
-
       const upstream = await fetch(endpoint, {
         method: 'POST',
         headers: {
@@ -193,7 +266,6 @@ export default {
           quality: '540p',
         }),
       });
-
       const bodyText = await upstream.text();
       return new Response(bodyText, {
         status: upstream.status,

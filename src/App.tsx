@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ApiSettingsModal } from './components/ApiSettingsModal';
 import { CreatorView } from './components/CreatorView';
 import { EditorDrawer } from './components/EditorDrawer';
@@ -6,7 +6,8 @@ import { LibraryView } from './components/LibraryView';
 import { PlayView } from './components/PlayView';
 import { SaveManagerModal } from './components/SaveManagerModal';
 import { ShareModal } from './components/ShareModal';
-import { compileCardToGame, extractRawFromPromptText } from './lib/compiler';
+import { StudioInspectorView } from './components/StudioInspectorView';
+import { fetchGameFromCloud } from './lib/cloudSync';
 import { requestPixverseVisual, runGameTurn } from './lib/engine';
 import { buildStandaloneHtml } from './lib/htmlExporter';
 import { loadShowcaseGames } from './lib/showcaseLoader';
@@ -27,12 +28,11 @@ import type {
   GamePackage,
   GameShellMode,
   HudThemeId,
-  ImportedCardRaw,
   SaveSlot,
   StatDeltaToast,
 } from './types';
 
-type ViewName = 'creator' | 'library' | 'play';
+type ViewName = 'creator' | 'library' | 'play' | 'studio';
 
 export const App: React.FC = () => {
   const [view, setView] = useState<ViewName>('creator');
@@ -44,10 +44,10 @@ export const App: React.FC = () => {
   const [loadingLibrary, setLoadingLibrary] = useState(true);
 
   const [activeGame, setActiveGame] = useState<GamePackage | null>(null);
+  const [cloudContext, setCloudContext] = useState<{ id: string; editToken: string } | null>(null);
   const [apiConfig, setApiConfig] = useState<ApiConfig>(() => loadApiConfig());
   const [saveSlots, setSaveSlots] = useState<SaveSlot[]>(() => loadSaveSlots());
 
-  const [compiling, setCompiling] = useState(false);
   const [turnBusy, setTurnBusy] = useState(false);
   const [pixverseBusy, setPixverseBusy] = useState(false);
   const [recentDeltas, setRecentDeltas] = useState<Record<string, number>>({});
@@ -60,6 +60,19 @@ export const App: React.FC = () => {
   const [apiOpen, setApiOpen] = useState(false);
 
   const notify = (msg: string) => setToastMsg(msg);
+
+  const isLiveApi =
+    (apiConfig.mode === 'sponsor' && Boolean(apiConfig.sponsorProxyUrl.trim())) ||
+    (apiConfig.mode === 'byok' && Boolean(apiConfig.apiKey.trim()));
+
+  // Merge user-created & user-edited games on top of showcase games (by id)
+  const allLibraryGames = useMemo(() => {
+    const userMap = new Map(userGames.map((g) => [g.id, g]));
+    const showcaseMerged = showcaseGames.map((g) => userMap.get(g.id) || g);
+    const showcaseIds = new Set(showcaseGames.map((g) => g.id));
+    const userOnly = userGames.filter((g) => !showcaseIds.has(g.id));
+    return [...userOnly, ...showcaseMerged];
+  }, [userGames, showcaseGames]);
 
   useEffect(() => {
     if (!toastMsg) return;
@@ -74,139 +87,167 @@ export const App: React.FC = () => {
       .finally(() => setLoadingLibrary(false));
   }, []);
 
-  // Auto-load #c2g=... share link
+  // Handle URL routes: ?g=<id>, ?studio=<id>&token=<token>, #c2g=..., #studio=<id>
   useEffect(() => {
-    if (!window.location.hash.startsWith('#c2g=')) return;
-    void decodeGameFromShareHash(window.location.hash).then((partial) => {
-      if (!partial || !partial.title || !partial.locations) return;
-      const hydrated: GamePackage = {
-        id: partial.id || `shared-${Date.now().toString(36)}`,
-        title: partial.title,
-        subtitle: partial.subtitle || '好友分享的游戏',
-        sourceLabel: partial.sourceLabel || '分享链接',
-        shellMode: (partial.shellMode as GameShellMode) || 'theater',
-        hudTheme: (partial.hudTheme as HudThemeId) || 'obsidian_gold',
-        coverUrl: partial.coverUrl || partial.backdropUrl || '',
-        characterName: partial.characterName || '主角',
-        characterRole: partial.characterRole || '',
-        activeCastId: partial.activeCastId || partial.cast?.[0]?.id || 'main',
-        cast: partial.cast || [],
-        portraitUrl: partial.portraitUrl || '',
-        backdropUrl: partial.backdropUrl || partial.locations[0]?.backdropUrl || '',
-        worldSummary: partial.worldSummary || '',
-        speechStyle: partial.speechStyle || '自然口语',
-        systemPrompt: partial.systemPrompt || '',
-        turn: partial.turn || 0,
-        timeLabel: partial.timeLabel || '第 0 回合',
-        objective: partial.objective || '',
-        currentLocationId: partial.currentLocationId || partial.locations[0].id,
-        locations: partial.locations,
-        stats: partial.stats || [],
-        statusTags: partial.statusTags || [],
-        inventory: partial.inventory || [],
-        currentNarration: partial.currentNarration || '',
-        currentSpeaker: partial.currentSpeaker || partial.characterName || '',
-        currentSpeech: partial.currentSpeech || '',
-        choices: partial.choices || [],
-        log: partial.log || [],
-        createdAt: Date.now(),
-      };
-      setActiveGame(hydrated);
-      setView('play');
-      notify(`已加载分享游戏《${hydrated.title}》`);
-    });
+    const params = new URLSearchParams(window.location.search);
+    const cloudPlayId = params.get('g');
+    const cloudStudioId = params.get('studio');
+    const cloudToken = params.get('token') || '';
+
+    if (cloudPlayId) {
+      void fetchGameFromCloud(cloudPlayId, apiConfig).then((g) => {
+        if (g) {
+          setActiveGame(structuredClone(g));
+          setView('play');
+          notify(`已从云端短链加载《${g.title}》`);
+        } else {
+          notify('未能加载该短链作品，请检查代理地址是否正确');
+        }
+      });
+      return;
+    }
+
+    if (cloudStudioId) {
+      void fetchGameFromCloud(cloudStudioId, apiConfig).then((g) => {
+        if (g) {
+          setActiveGame(structuredClone(g));
+          setCloudContext({ id: cloudStudioId, editToken: cloudToken });
+          setView('studio');
+          notify(`已载入云端修改页《${g.title}》`);
+        }
+      });
+      return;
+    }
+
+    if (window.location.hash.startsWith('#c2g=')) {
+      void decodeGameFromShareHash(window.location.hash).then((partial) => {
+        if (!partial || !partial.title || !partial.locations) return;
+        const hydrated: GamePackage = {
+          id: partial.id || `shared-${Date.now().toString(36)}`,
+          title: partial.title,
+          subtitle: partial.subtitle || '好友分享的游戏',
+          sourceLabel: partial.sourceLabel || '分享链接',
+          shellMode: (partial.shellMode as GameShellMode) || 'theater',
+          hudTheme: (partial.hudTheme as HudThemeId) || 'obsidian_gold',
+          coverUrl: partial.coverUrl || partial.backdropUrl || '',
+          characterName: partial.characterName || '主角',
+          characterRole: partial.characterRole || '',
+          activeCastId: partial.activeCastId || partial.cast?.[0]?.id || 'main',
+          cast: partial.cast || [],
+          portraitUrl: partial.portraitUrl || '',
+          backdropUrl: partial.backdropUrl || partial.locations[0]?.backdropUrl || '',
+          worldSummary: partial.worldSummary || '',
+          speechStyle: partial.speechStyle || '',
+          systemPrompt: partial.systemPrompt || '',
+          turn: partial.turn || 0,
+          timeLabel: partial.timeLabel || '序幕',
+          objective: partial.objective || '推进故事',
+          currentLocationId: partial.currentLocationId || partial.locations[0]?.id || 'start',
+          locations: partial.locations,
+          stats: partial.stats || [],
+          statusTags: partial.statusTags || [],
+          inventory: partial.inventory || [],
+          currentNarration: partial.currentNarration || '',
+          currentSpeaker: partial.currentSpeaker || partial.characterName || '主角',
+          currentSpeech: partial.currentSpeech || '',
+          choices: partial.choices || [],
+          log: partial.log || [],
+          createdAt: partial.createdAt || Date.now(),
+          sourceKind: partial.sourceKind || 'prompt',
+        };
+        setActiveGame(hydrated);
+        setView('play');
+        notify(`已加载分享作品：《${hydrated.title}》`);
+      });
+    }
   }, []);
 
-  const allLibraryGames: GamePackage[] = [
-    ...userGames,
-    ...showcaseGames.filter((s) => !userGames.some((u) => u.id === s.id)),
-  ];
+  // Support #studio=<id> once library games are ready
+  useEffect(() => {
+    const hash = window.location.hash;
+    if (!hash.startsWith('#studio=')) return;
+    const targetId = decodeURIComponent(hash.slice('#studio='.length));
+    const found = allLibraryGames.find((g) => g.id === targetId);
+    if (found && (!activeGame || activeGame.id !== found.id || view !== 'studio')) {
+      setActiveGame(structuredClone(found));
+      setView('studio');
+    }
+  }, [allLibraryGames]);
 
-  const isLiveApi =
-    (apiConfig.mode === 'sponsor' && Boolean(apiConfig.sponsorProxyUrl.trim())) ||
-    (apiConfig.mode === 'byok' && Boolean(apiConfig.apiKey.trim()));
+  const handlePlayGame = (g: GamePackage) => {
+    if (window.location.hash.startsWith('#studio=')) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+    setActiveGame(structuredClone(g));
+    setView('play');
+  };
 
-  const handleCompileRaw = async (raw: ImportedCardRaw) => {
-    setCompiling(true);
+  const handleOpenStudio = (
+    g: GamePackage,
+    cloud?: { id: string; editToken: string }
+  ) => {
+    setActiveGame(structuredClone(g));
+    setCloudContext(cloud || null);
+    setView('studio');
     try {
-      const { game, usedAi, notice } = await compileCardToGame(raw, shellMode, hudTheme, apiConfig);
-      setUserGames(upsertUserGame(game));
-      setActiveGame(game);
-      setView('play');
-      if (notice) notify(notice);
-      else notify(usedAi ? `AI 编译完成：《${game.title}》` : `已生成：《${game.title}》`);
-    } finally {
-      setCompiling(false);
+      window.history.replaceState(null, '', `#studio=${encodeURIComponent(g.id)}`);
+    } catch {
+      // ignore
     }
   };
 
-  const handleCompilePrompt = async (text: string) => {
-    await handleCompileRaw(extractRawFromPromptText(text));
-  };
-
-  const handlePlayGame = (g: GamePackage) => {
-    setActiveGame(structuredClone(g));
-    setRecentDeltas({});
-    setView('play');
+  const handleSaveFromStudio = (updated: GamePackage) => {
+    setActiveGame(structuredClone(updated));
+    setUserGames(upsertUserGame(updated));
   };
 
   const handleExportHtml = (g: GamePackage) => {
     const html = buildStandaloneHtml(g);
-    const filename = `${g.title.replace(/[^\w\u4e00-\u9fa5-]+/g, '_')}_card2game.html`;
-    downloadTextFile(filename, html, 'text/html;charset=utf-8');
+    const safeName = g.title.replace(/[\\/:*?"<>|]/g, '_') || 'card2game';
+    downloadTextFile(`${safeName}.html`, html, 'text/html;charset=utf-8');
     notify(`已导出《${g.title}》单文件 HTML`);
   };
 
   const handleCopyShareLink = async (g: GamePackage) => {
-    const { hash } = await encodeGameToShareHash(g);
-    const url = window.location.origin + window.location.pathname + hash;
     try {
+      const encoded = await encodeGameToShareHash(g);
+      const url = window.location.origin + window.location.pathname + encoded.hash;
       await navigator.clipboard.writeText(url);
-      notify(`已复制《${g.title}》分享链接`);
+      notify('已复制游玩分享链接');
     } catch {
-      setActiveGame(structuredClone(g));
-      setShareOpen(true);
+      notify('复制失败，可改为导出单文件 HTML');
     }
   };
 
-  const handleEditFromLibrary = (g: GamePackage) => {
-    setActiveGame(structuredClone(g));
-    setView('play');
-    setEditorOpen(true);
-  };
-
-  const handleAction = async (actionText: string) => {
+  const handleAction = async (text: string) => {
     if (!activeGame || turnBusy) return;
     setTurnBusy(true);
     try {
-      const { nextGame, deltas, notice } = await runGameTurn(activeGame, actionText, apiConfig);
-      setActiveGame(nextGame);
-      if (deltas.length > 0) {
-        const rec: Record<string, number> = {};
-        for (const d of deltas) rec[d.label] = d.delta;
-        setRecentDeltas(rec);
-        setDeltaToasts(deltas);
-        window.setTimeout(() => setRecentDeltas({}), 3000);
+      const res = await runGameTurn(activeGame, text, apiConfig);
+      setActiveGame(res.nextGame);
+      const deltaMap: Record<string, number> = {};
+      for (const d of res.deltas) {
+        deltaMap[d.id] = d.delta;
+        deltaMap[d.label] = d.delta;
       }
-      if (notice) notify(notice);
+      setRecentDeltas(deltaMap);
+      setDeltaToasts(res.deltas);
+      if (res.notice) notify(res.notice);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '本回合推进失败，请重试');
     } finally {
       setTurnBusy(false);
     }
   };
 
   const handleSwitchLocation = (locId: string) => {
-    if (!activeGame || locId === activeGame.currentLocationId) return;
+    if (!activeGame) return;
     const loc = activeGame.locations.find((l) => l.id === locId);
     if (!loc) return;
-    const matchingCast = activeGame.cast.find((c) => c.homeScene === locId);
     setActiveGame({
       ...activeGame,
       currentLocationId: loc.id,
       backdropUrl: loc.backdropUrl || activeGame.backdropUrl,
-      activeCastId: matchingCast ? matchingCast.id : activeGame.activeCastId,
-      characterName: matchingCast ? matchingCast.name : activeGame.characterName,
-      characterRole: matchingCast ? matchingCast.role : activeGame.characterRole,
-      portraitUrl: matchingCast?.bustUrl || activeGame.portraitUrl,
       log: [
         ...activeGame.log,
         {
@@ -258,15 +299,16 @@ export const App: React.FC = () => {
         <CreatorView
           shellMode={shellMode}
           hudTheme={hudTheme}
-          onShellModeChange={setShellMode}
-          onHudThemeChange={setHudTheme}
-          onCompileRaw={handleCompileRaw}
-          onCompilePrompt={handleCompilePrompt}
+          libraryCount={allLibraryGames.length}
+          apiConfig={apiConfig}
+          isLiveApi={isLiveApi}
+          onChangeShell={setShellMode}
+          onChangeTheme={setHudTheme}
+          onGameCreated={(g) => setUserGames(upsertUserGame(g))}
+          onOpenPlay={handlePlayGame}
+          onOpenStudio={handleOpenStudio}
           onOpenLibrary={() => setView('library')}
           onOpenApi={() => setApiOpen(true)}
-          isLiveApi={isLiveApi}
-          compiling={compiling}
-          onNotify={notify}
         />
       )}
 
@@ -278,8 +320,30 @@ export const App: React.FC = () => {
           onPlay={handlePlayGame}
           onExportHtml={handleExportHtml}
           onCopyLink={(g) => void handleCopyShareLink(g)}
-          onEdit={handleEditFromLibrary}
+          onOpenStudio={(g) => handleOpenStudio(g)}
           onBackToCreator={() => setView('creator')}
+          onOpenApi={() => setApiOpen(true)}
+        />
+      )}
+
+      {view === 'studio' && activeGame && (
+        <StudioInspectorView
+          key={activeGame.id}
+          game={activeGame}
+          apiConfig={apiConfig}
+          isLiveApi={isLiveApi}
+          cloudId={cloudContext?.id || null}
+          cloudEditToken={cloudContext?.editToken || null}
+          onSave={handleSaveFromStudio}
+          onPlay={handlePlayGame}
+          onBackToLibrary={() => {
+            window.history.replaceState(null, '', window.location.pathname + window.location.search);
+            setView('library');
+          }}
+          onOpenCreator={() => {
+            window.history.replaceState(null, '', window.location.pathname + window.location.search);
+            setView('creator');
+          }}
           onOpenApi={() => setApiOpen(true)}
         />
       )}
@@ -298,6 +362,7 @@ export const App: React.FC = () => {
           onChangeTheme={(t) => setActiveGame({ ...activeGame, hudTheme: t })}
           onTriggerPixverse={handleTriggerPixverse}
           onOpenEditor={() => setEditorOpen(true)}
+          onOpenStudio={() => handleOpenStudio(activeGame, cloudContext || undefined)}
           onOpenSaves={() => setSavesOpen(true)}
           onOpenShare={() => setShareOpen(true)}
           onOpenApi={() => setApiOpen(true)}

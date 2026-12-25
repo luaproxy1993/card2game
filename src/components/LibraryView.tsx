@@ -10,7 +10,7 @@ interface Props {
   onPlay: (game: GamePackage) => void;
   onExportHtml: (game: GamePackage) => void;
   onCopyLink: (game: GamePackage) => void;
-  onEdit: (game: GamePackage) => void;
+  onOpenStudio: (game: GamePackage) => void;
   onBackToCreator: () => void;
   onOpenApi: () => void;
 }
@@ -22,7 +22,7 @@ export const LibraryView: React.FC<Props> = ({
   onPlay,
   onExportHtml,
   onCopyLink,
-  onEdit,
+  onOpenStudio,
   onBackToCreator,
   onOpenApi,
 }) => {
@@ -63,7 +63,7 @@ export const LibraryView: React.FC<Props> = ({
         <div className="column">
           <div className="library-head">
             <h1>作品库</h1>
-            <p>所有示范作品与你导入生成的游戏都可直接试玩、在线修改、多槽位存档或导出单文件 HTML。</p>
+            <p>所有示范作品与你导入生成的游戏都可直接试玩、进入线上后台拆解修改、多槽位存档或导出单文件 HTML。</p>
           </div>
 
           <section className="section">
@@ -108,9 +108,9 @@ export const LibraryView: React.FC<Props> = ({
                         <button
                           type="button"
                           className="btn secondary"
-                          onClick={() => onExportHtml(g)}
+                          onClick={() => onOpenStudio(g)}
                         >
-                          导出单文件 HTML
+                          后台修改
                         </button>
                         <button
                           type="button"
@@ -122,9 +122,9 @@ export const LibraryView: React.FC<Props> = ({
                         <button
                           type="button"
                           className="btn secondary"
-                          onClick={() => onEdit(g)}
+                          onClick={() => onExportHtml(g)}
                         >
-                          修改
+                          导出 HTML
                         </button>
                       </div>
                     </article>
