@@ -44,7 +44,7 @@ export const LibraryView: React.FC<Props> = ({
           </div>
           <span className="brand-name">Card2Game</span>
           <span className="brand-sep" />
-          <span className="brand-page">作品库</span>
+          <span className="brand-page">示范游戏</span>
         </div>
 
         <div className="topbar-right">
@@ -62,7 +62,7 @@ export const LibraryView: React.FC<Props> = ({
       <div className="scroll">
         <div className="column">
           <div className="library-head">
-            <h1>作品库</h1>
+            <h1>示范游戏</h1>
             <p>所有示范作品与你导入生成的游戏都可直接试玩、进入线上后台拆解修改、多槽位存档或导出单文件 HTML。</p>
           </div>
 
@@ -75,7 +75,7 @@ export const LibraryView: React.FC<Props> = ({
             <div className="list">
               {loading && games.length === 0 ? (
                 <div style={{ padding: 24, textAlign: 'center', color: '#5c4d45', fontSize: 13.5 }}>
-                  正在加载作品库...
+                  正在加载示范游戏...
                 </div>
               ) : (
                 games.map((g) => {

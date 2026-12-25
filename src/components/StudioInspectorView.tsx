@@ -304,7 +304,7 @@ export const StudioInspectorView: React.FC<Props> = ({
           </button>
           <button type="button" className="navlink" onClick={onBackToLibrary}>
             <ChevronLeft size={14} />
-            <span>作品库</span>
+            <span>示范游戏</span>
           </button>
           <button type="button" className="navlink" onClick={onOpenCreator}>
             <span>Creator</span>

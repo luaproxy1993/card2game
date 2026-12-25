@@ -316,7 +316,7 @@ export const CreatorView: React.FC<Props> = ({
             <span>API 设置</span>
           </button>
           <button type="button" className="navlink" onClick={onOpenLibrary}>
-            <span>作品库</span>
+            <span>示范游戏</span>
             <span className="pill-count">{libraryCount}</span>
             <ChevronRight size={14} />
           </button>
@@ -337,7 +337,7 @@ export const CreatorView: React.FC<Props> = ({
                 <div className="progress-head">
                   <div>
                     <div className="progress-kicker">
-                      {result ? '作品已就绪 · 已存入本地作品库' : '正在将角色卡编译成可玩游戏'}
+                      {result ? '作品已就绪 · 已存入本地示范游戏' : '正在将角色卡编译成可玩游戏'}
                     </div>
                     <h2 className="progress-title">
                       {result ? result.game.title : '正在构建你的专属作品…'}

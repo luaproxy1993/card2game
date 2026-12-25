@@ -83,7 +83,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     void loadShowcaseGames()
       .then((list) => setShowcaseGames(list))
-      .catch(() => notify('作品库加载失败，请刷新重试'))
+      .catch(() => notify('示范游戏加载失败，请刷新重试'))
       .finally(() => setLoadingLibrary(false));
   }, []);
 

@@ -19,7 +19,7 @@ function assetPath(rel: string): string {
 }
 
 const THEME_FALLBACK_BG: Record<string, string> = {
-  obsidian_gold: 'showcase/game-b3e58666/bg_scene_1.webp',
+  obsidian_gold: 'showcase/one-flight-up/bg_safe_apartment.webp',
   parchment_ink: 'showcase/game-0d2c41dc/bg_scene_1.webp',
   daylight_glass: 'showcase/lin-zhixia-1204/bg_living.webp',
   slate_dossier: 'showcase/chi-gui-ren/bg_classroom.webp',

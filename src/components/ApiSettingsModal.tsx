@@ -120,7 +120,7 @@ export const ApiSettingsModal: React.FC<Props> = ({ open, config, onSave, onClos
 
         {draft.mode === 'offline' && (
           <div style={{ fontSize: 13, color: '#5c4d45', lineHeight: 1.6 }}>
-            无需填写任何 API Key，直接畅玩作品库全部示范作品或导入角色卡体验完整交互流程。
+            无需填写任何 API Key，直接畅玩示范游戏全部示范作品或导入角色卡体验完整交互流程。
           </div>
         )}
 

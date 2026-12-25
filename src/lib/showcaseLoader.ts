@@ -218,7 +218,7 @@ export async function loadShowcaseGames(): Promise<GamePackage[]> {
   if (cachedShowcase) return cachedShowcase;
   const url = assetPath('showcase/catalog.json');
   const resp = await fetch(url);
-  if (!resp.ok) throw new Error('无法加载作品库目录');
+  if (!resp.ok) throw new Error('无法加载示范游戏目录');
   const rawList = (await resp.json()) as RawCatalogGame[];
   cachedShowcase = rawList.map(convertCatalogItem);
   return cachedShowcase;
