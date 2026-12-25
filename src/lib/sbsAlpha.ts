@@ -159,7 +159,7 @@ export function measureSbsBust(video: HTMLVideoElement): BustBounds | null {
   return { ...b, aspect: half / vh };
 }
 
-const BUST_FILL = 0.89;
+const BUST_FILL = 0.88;
 
 export function frameBustElements(
   stage: HTMLElement,
@@ -173,13 +173,24 @@ export function frameBustElements(
   const contentH = Math.max(0.2, m.bottom - m.top);
   let imgH = (BUST_FILL * sh) / contentH;
   let imgW = imgH * m.aspect;
+
+  // Allow shoulders/cloaks to breathe slightly (up to 1.18 * sw) like DokiWorlds-Mobile-Pan
   const figFrac = Math.max(0.05, m.right - m.left);
-  const maxFig = sw * 0.98;
+  const maxFig = sw * 1.18;
   if (figFrac * imgW > maxFig) {
     const k = maxFig / (figFrac * imgW);
     imgW *= k;
     imgH *= k;
   }
+
+  // Ensure the bust is tall enough that its torso reaches into the lower reading gradient (>= 68% H)
+  const minVisualH = sh * 0.64;
+  if (contentH * imgH < minVisualH) {
+    const k = minVisualH / (contentH * imgH);
+    imgW *= k;
+    imgH *= k;
+  }
+
   const cx = m.faceX;
   let left = sw / 2 - cx * imgW;
   const figL = left + m.left * imgW;
@@ -188,7 +199,21 @@ export function frameBustElements(
     if (figL < 0) left -= figL;
     else if (figR > sw) left -= figR - sw;
   }
-  const top = sh - m.bottom * imgH;
+
+  // Anchor top of head around 10% H (just below the 3-item top bar + star),
+  // matching DokiWorlds-Mobile-Pan (#actor top: 9%, height: 99%).
+  const headTarget = sh * 0.1;
+  let top = headTarget - m.top * imgH;
+  // Never let the bottom edge of the torso float above the 64% gradient line
+  const bottomEdge = top + m.bottom * imgH;
+  if (bottomEdge < sh * 0.68) {
+    top += sh * 0.68 - bottomEdge;
+  }
+  // Never clip the top of the head under the top bar
+  if (top + m.top * imgH < sh * 0.075) {
+    top = sh * 0.075 - m.top * imgH;
+  }
+
   for (const el of targets) {
     if (!el) continue;
     el.classList.add('bust-framed');

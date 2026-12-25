@@ -1,5 +1,19 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Film, Save, Settings, Share2, Sliders, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Compass,
+  Film,
+  HeartPulse,
+  Menu,
+  Play,
+  Save,
+  Settings,
+  Share2,
+  Sliders,
+  Users,
+  X,
+} from 'lucide-react';
 import { buildThemeStyle, FEATURED_THEMES, HUD_THEMES } from '../lib/themes';
 import {
   createPackedAlpha,
@@ -8,7 +22,8 @@ import {
   measureStillBust,
   type BustBounds,
 } from '../lib/sbsAlpha';
-import type { GamePackage, HudThemeId, StatDeltaToast } from '../types';
+import { mountStagePan } from '../lib/stagePan';
+import type { GamePackage, HudThemeId, LogEntry, StatDeltaToast } from '../types';
 
 interface Props {
   game: GamePackage;
@@ -29,13 +44,14 @@ interface Props {
   onOpenApi: () => void;
 }
 
-type SheetKind = null | 'places' | 'status' | 'cast' | 'menu';
+type OverlayKind = null | 'actions' | 'reply' | 'log' | 'menu';
+type MenuSubView = 'home' | 'places' | 'status' | 'cast';
 
 export const PlayView: React.FC<Props> = ({
   game,
   busy,
   pixverseBusy,
-  recentDeltas,
+  deltaToasts,
   onBack,
   onAction,
   onSwitchLocation,
@@ -48,20 +64,25 @@ export const PlayView: React.FC<Props> = ({
   onOpenShare,
   onOpenApi,
 }) => {
-  const [sheet, setSheet] = useState<SheetKind>(null);
+  const [overlay, setOverlay] = useState<OverlayKind>(null);
+  const [menuSub, setMenuSub] = useState<MenuSubView>('home');
   const [inputText, setInputText] = useState('');
-  const logRef = useRef<HTMLDivElement | null>(null);
-  const stageRef = useRef<HTMLElement | null>(null);
+  const [isComposing, setIsComposing] = useState(false);
+  const [sbsReady, setSbsReady] = useState(false);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [visibleDeltas, setVisibleDeltas] = useState<StatDeltaToast[]>([]);
+
+  const sceneRef = useRef<HTMLDivElement | null>(null);
+  const panHandleRef = useRef<HTMLButtonElement | null>(null);
+  const bgImgRef = useRef<HTMLImageElement | null>(null);
+  const bgVideoRef = useRef<HTMLVideoElement | null>(null);
   const bustRef = useRef<HTMLImageElement | null>(null);
+  const pixverseVideoRef = useRef<HTMLVideoElement | null>(null);
   const sbsCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const sbsVideoRef = useRef<HTMLVideoElement | null>(null);
-  const [sbsReady, setSbsReady] = useState(false);
-
-  useEffect(() => {
-    if (logRef.current) {
-      logRef.current.scrollTop = logRef.current.scrollHeight;
-    }
-  }, [game.log.length, game.turn]);
+  const speechRef = useRef<HTMLDivElement | null>(null);
+  const logBodyRef = useRef<HTMLDivElement | null>(null);
+  const replyInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const currentLoc =
     game.locations.find((l) => l.id === game.currentLocationId) || game.locations[0];
@@ -70,15 +91,96 @@ export const PlayView: React.FC<Props> = ({
     game.cast.find((c) => c.id === game.activeCastId) || game.cast[0];
   const bustUrl = activeCast?.bustUrl || game.portraitUrl;
   const sceneLoopUrl = currentLoc?.idleLoopUrl || '';
-  const sbsUrl = !game.pixverseVideoUrl && activeCast?.idleLoopUrl ? activeCast.idleLoopUrl : '';
+  const sbsUrl =
+    !game.pixverseVideoUrl && activeCast?.idleLoopUrl ? activeCast.idleLoopUrl : '';
 
+  // Latest on-stage narrator/character beat (never show a raw player bubble on stage)
+  const latestBeat: LogEntry | null = useMemo(() => {
+    for (let i = game.log.length - 1; i >= 0; i--) {
+      if (game.log[i].role !== 'player') return game.log[i];
+    }
+    return game.log[game.log.length - 1] || null;
+  }, [game.log]);
 
+  const stageSpeaker = useMemo(() => {
+    if (latestBeat?.speaker && latestBeat.speaker !== '旁白') {
+      return latestBeat.speaker;
+    }
+    if (!latestBeat && game.currentSpeaker && game.currentSpeaker !== '旁白') {
+      return game.currentSpeaker;
+    }
+    return '';
+  }, [latestBeat, game.currentSpeaker]);
+
+  const stageText = useMemo(() => {
+    if (latestBeat && latestBeat.paragraphs.length > 0) {
+      return latestBeat.paragraphs.join('\n\n');
+    }
+    return game.currentSpeech || game.currentNarration || '';
+  }, [latestBeat, game.currentSpeech, game.currentNarration]);
+
+  // Reset speech scroll to top when a new beat arrives
+  useEffect(() => {
+    if (speechRef.current) {
+      speechRef.current.scrollTop = 0;
+    }
+  }, [latestBeat?.id, game.turn]);
+
+  // Scroll log drawer to bottom when opened
+  useEffect(() => {
+    if (overlay === 'log' && logBodyRef.current) {
+      logBodyRef.current.scrollTop = logBodyRef.current.scrollHeight;
+    }
+    if (overlay === 'reply') {
+      window.setTimeout(() => replyInputRef.current?.focus(), 40);
+    }
+  }, [overlay, game.log.length]);
+
+  // Transient stat delta toast (replaces mid-screen floating stat bar)
+  useEffect(() => {
+    if (!deltaToasts || deltaToasts.length === 0) return;
+    setVisibleDeltas(deltaToasts);
+    const timer = window.setTimeout(() => setVisibleDeltas([]), 3200);
+    return () => window.clearTimeout(timer);
+  }, [deltaToasts]);
+
+  // Layer-by-layer Escape key handling
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (overlay === 'menu' && menuSub !== 'home') {
+        e.preventDefault();
+        setMenuSub('home');
+        return;
+      }
+      if (overlay !== null) {
+        e.preventDefault();
+        setOverlay(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [overlay, menuSub]);
+
+  // Reset SBS ready & autoplay flags on character/location change
   useEffect(() => {
     setSbsReady(false);
-  }, [sbsUrl, activeCast?.id]);
+    setAutoplayBlocked(false);
+  }, [sbsUrl, activeCast?.id, sceneLoopUrl]);
 
+  // Attempt scene loop autoplay and detect autoplay block
   useEffect(() => {
-    const stage = stageRef.current;
+    const v = bgVideoRef.current;
+    if (!sceneLoopUrl || !v) return;
+    const p = v.play();
+    if (p && typeof p.catch === 'function') {
+      p.catch(() => setAutoplayBlocked(true));
+    }
+  }, [sceneLoopUrl]);
+
+  // Frame character bust & render SBS packed-alpha idle loop on 100dvh stage
+  useEffect(() => {
+    const stage = sceneRef.current;
     if (!stage) return;
     let bounds: BustBounds | null = null;
     let measuredSbs = false;
@@ -106,7 +208,10 @@ export const PlayView: React.FC<Props> = ({
     const canvas = sbsCanvasRef.current;
     if (sbsUrl && video && canvas) {
       renderer = createPackedAlpha(canvas);
-      video.play().catch(() => {});
+      const p = video.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => setAutoplayBlocked(true));
+      }
       const tick = () => {
         if (renderer && video.readyState >= 2 && renderer.draw(video)) {
           if (!measuredSbs) {
@@ -114,6 +219,7 @@ export const PlayView: React.FC<Props> = ({
             if (next) bounds = next;
             measuredSbs = true;
             setSbsReady(true);
+            setAutoplayBlocked(false);
             apply();
           }
         }
@@ -133,86 +239,103 @@ export const PlayView: React.FC<Props> = ({
     };
   }, [sbsUrl, bustUrl, game.id, activeCast?.id]);
 
+  // Mount SDW-1828 drag-to-pan parallax
+  useEffect(() => {
+    const stage = sceneRef.current;
+    const handle = panHandleRef.current;
+    if (!stage || !handle) return;
+    const pan = mountStagePan({
+      stage,
+      handle,
+      roomKey: `${game.id}:${currentLoc?.id || 'default'}`,
+      getBackgrounds: () => [bgImgRef.current, bgVideoRef.current],
+      getActors: () => [bustRef.current, sbsCanvasRef.current, pixverseVideoRef.current],
+    });
+    return () => pan.dispose();
+  }, [game.id, currentLoc?.id, bgUrl, sceneLoopUrl, sbsUrl, bustUrl, game.pixverseVideoUrl]);
+
   const themeVars = buildThemeStyle(game.hudTheme);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleBackClick = () => {
+    if (overlay === 'menu' && menuSub !== 'home') {
+      setMenuSub('home');
+      return;
+    }
+    if (overlay !== null) {
+      setOverlay(null);
+      return;
+    }
+    onBack();
+  };
+
+  const handleResumeAutoplay = () => {
+    setAutoplayBlocked(false);
+    bgVideoRef.current?.play().catch(() => {});
+    sbsVideoRef.current?.play().catch(() => {});
+    pixverseVideoRef.current?.play().catch(() => {});
+  };
+
+  const handleChoose = async (label: string) => {
+    if (busy) return;
+    setOverlay(null);
+    await onAction(label);
+  };
+
+  const handleSubmitReply = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     const val = inputText.trim();
     if (!val || busy) return;
     setInputText('');
+    setOverlay(null);
     await onAction(val);
+  };
+
+  const handleReplyKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      // IME-safe: never send while composing Chinese/Japanese/Korean input
+      if (isComposing || e.nativeEvent.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      void handleSubmitReply();
+    }
+  };
+
+  const openMenu = () => {
+    setMenuSub('home');
+    setOverlay(overlay === 'menu' ? null : 'menu');
   };
 
   return (
     <div className="play-outer" style={themeVars as React.CSSProperties}>
-      <div className="play-app">
-        {/* Translucent frosted top bar matching e2e-pixverse-auto-game.png */}
-        <header className="play-hud">
-          <button
-            type="button"
-            className="play-hud-btn"
-            onClick={onBack}
-            aria-label="返回作品库"
-            style={{ padding: '5px 7px' }}
-          >
-            <ArrowLeft size={15} />
-          </button>
+      <div className="play-scene" ref={sceneRef}>
+        {/* Layer 1: Full-screen 100dvh scene backdrop + scene loop video */}
+        {bgUrl && (
+          <img
+            ref={bgImgRef}
+            className="play-bg-media"
+            src={bgUrl}
+            alt={currentLoc?.name || game.title}
+          />
+        )}
+        {sceneLoopUrl && (
+          <video
+            key={sceneLoopUrl}
+            ref={bgVideoRef}
+            className="play-bg-media play-bg-video"
+            src={sceneLoopUrl}
+            poster={bgUrl || undefined}
+            autoPlay
+            loop
+            muted
+            playsInline
+            preload="auto"
+          />
+        )}
 
-          <div className="play-hud-title">
-            <span className="play-hud-name">{game.title}</span>
-            {currentLoc && <span className="play-loc-pill">{currentLoc.name}</span>}
-          </div>
-
-          <div className="play-hud-actions">
-            <button
-              type="button"
-              className={`play-hud-btn ${sheet === 'places' ? 'active' : ''}`}
-              onClick={() => setSheet(sheet === 'places' ? null : 'places')}
-            >
-              地点
-            </button>
-            <button
-              type="button"
-              className={`play-hud-btn ${sheet === 'status' ? 'active' : ''}`}
-              onClick={() => setSheet(sheet === 'status' ? null : 'status')}
-            >
-              状态
-            </button>
-            <button
-              type="button"
-              className={`play-hud-btn ${sheet === 'cast' ? 'active' : ''}`}
-              onClick={() => setSheet(sheet === 'cast' ? null : 'cast')}
-            >
-              人物
-            </button>
-            <button
-              type="button"
-              className={`play-hud-btn ${sheet === 'menu' ? 'active' : ''}`}
-              onClick={() => setSheet(sheet === 'menu' ? null : 'menu')}
-            >
-              菜单
-            </button>
-          </div>
-        </header>
-
-        {/* Full-bleed atmospheric scene + real character cutout bust */}
-        <section className="play-stage" ref={stageRef}>
-          {bgUrl && <img className="play-bg-media" src={bgUrl} alt={currentLoc?.name || ''} />}
-          {sceneLoopUrl && (
-            <video
-              key={sceneLoopUrl}
-              className="play-bg-media play-bg-video"
-              src={sceneLoopUrl}
-              poster={bgUrl || undefined}
-              autoPlay
-              loop
-              muted
-              playsInline
-            />
-          )}
-
+        {/* Layer 2: Character transparent bust / SBS packed-alpha video */}
+        <div className="play-actor" id="play-actor">
           {game.pixverseVideoUrl ? (
             <video
+              ref={pixverseVideoRef}
               className="play-bust"
               src={game.pixverseVideoUrl}
               autoPlay
@@ -227,7 +350,7 @@ export const PlayView: React.FC<Props> = ({
                   ref={bustRef}
                   className="play-bust bust-transparent"
                   src={bustUrl}
-                  alt={game.characterName}
+                  alt={activeCast?.name || game.characterName}
                   style={sbsReady ? { visibility: 'hidden' } : undefined}
                 />
               )}
@@ -253,304 +376,589 @@ export const PlayView: React.FC<Props> = ({
               )}
             </>
           )}
+        </div>
 
-          <div className="play-stage-scrim" />
+        {/* SDW-1828 Drag-to-Pan interactive layer (sits behind header & reading window) */}
+        <button
+          ref={panHandleRef}
+          type="button"
+          className="play-pan-handle"
+          aria-label="横拖角色或按左右键看景"
+        />
 
-          {/* Floating bottom-left stat pills */}
-          <div className="play-ribbon">
-            {game.stats.slice(0, 4).map((s) => {
-              const delta = recentDeltas[s.label];
-              return (
-                <div className="play-stat-pill" key={s.id}>
-                  <span className="k">{s.label}</span>
-                  <span className="v">
-                    {s.value}
-                    {s.unit || ''}
-                  </span>
-                  {typeof delta === 'number' && delta !== 0 && (
-                    <span className={`d ${delta < 0 ? 'down' : ''}`}>
-                      {delta > 0 ? `+${delta}` : delta}
-                    </span>
-                  )}
-                </div>
-              );
-            })}
-            {game.statusTags.slice(0, 2).map((t) => (
-              <div className="play-stat-pill" key={t.key}>
-                <span className="k">{t.key}</span>
-                <span className="v">{t.value}</span>
-              </div>
-            ))}
-            <div className="play-stat-pill">
-              <span className="k">回合</span>
-              <span className="v">{game.turn}</span>
-            </div>
-          </div>
-        </section>
+        {/* Layer 3: Canonical Doki Mobile UI reading gradient */}
+        <div className="play-scrim" aria-hidden="true" />
 
-        {/* Dialogue dock + pill choices + free-text composer */}
-        <section className="play-dock">
-          <div className="play-log" ref={logRef}>
-            {game.log.map((entry) => (
-              <div
-                key={entry.id}
-                className={`play-bubble ${entry.role === 'player' ? 'player' : ''}`}
-              >
-                {entry.speaker && <div className="who">{entry.speaker}</div>}
-                {entry.paragraphs.map((p, idx) => (
-                  <p key={idx}>{p}</p>
-                ))}
-              </div>
-            ))}
-            {busy && (
-              <div className="play-bubble" style={{ opacity: 0.72 }}>
-                <div className="who">{game.characterName}</div>
-                <p>正在回应...</p>
-              </div>
-            )}
-          </div>
+        {/* Layer 4a: Minimal 3-item Top Bar (Back · Short Location + Star · Menu) */}
+        <header className="play-topbar">
+          <button
+            type="button"
+            className="play-round-btn"
+            onClick={handleBackClick}
+            aria-label="返回"
+          >
+            <ChevronLeft size={21} />
+          </button>
 
-          <div className="play-chips">
-            {game.choices.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                className="play-chip"
-                disabled={busy}
-                onClick={() => void onAction(c.label)}
-              >
-                {c.label}
-              </button>
-            ))}
-          </div>
-
-          <form className="play-composer" onSubmit={(e) => void handleSubmit(e)}>
-            <input
-              value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              placeholder="输入你要说的话或行动..."
-              disabled={busy}
-              autoComplete="off"
-            />
-            <button
-              type="submit"
-              className="play-send"
-              disabled={busy || !inputText.trim()}
+          <div className="play-topbar-center">
+            <span className="play-location-name">
+              {currentLoc?.name || game.title}
+            </span>
+            <svg
+              className="play-star"
+              viewBox="0 0 24 24"
+              aria-hidden="true"
             >
-              发送
-            </button>
-          </form>
-        </section>
+              <path
+                d="M12 1L14.6 9.4L23 12L14.6 14.6L12 23L9.4 14.6L1 12L9.4 9.4Z"
+                fill="#ED8B2C"
+              />
+            </svg>
+          </div>
 
-        {/* Slide-up Sheet Overlay for 地点 / 状态 / 人物 / 菜单 */}
-        {sheet && (
-          <div className="play-sheet-bg" onClick={() => setSheet(null)}>
-            <div className="play-sheet" onClick={(e) => e.stopPropagation()}>
-              <div className="play-sheet-head">
-                <strong>
-                  {sheet === 'places'
-                    ? '切换地点'
-                    : sheet === 'status'
-                      ? '当前状态与背包'
-                      : sheet === 'cast'
-                        ? '出场人物'
-                        : '游戏菜单'}
-                </strong>
+          <button
+            type="button"
+            className="play-round-btn"
+            onClick={openMenu}
+            aria-label="菜单"
+          >
+            <Menu size={20} />
+          </button>
+        </header>
+
+        {/* Only show Play button if browser actually blocked video autoplay */}
+        {autoplayBlocked && (sceneLoopUrl || sbsUrl || game.pixverseVideoUrl) && (
+          <button
+            type="button"
+            className="play-autoplay-btn"
+            onClick={handleResumeAutoplay}
+          >
+            <Play size={14} />
+            <span>Play</span>
+          </button>
+        )}
+
+        {/* Lightweight transient stat delta toast (fades out after ~3.2s) */}
+        {visibleDeltas.length > 0 && (
+          <div className="play-delta-toasts" role="status" aria-live="polite">
+            {visibleDeltas.map((d) => (
+              <span
+                key={d.id}
+                className={`play-delta-pill ${d.delta < 0 ? 'down' : 'up'}`}
+              >
+                {d.label} {d.delta > 0 ? `+${d.delta}` : d.delta}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {/* Layer 4b: Borderless Editorial Serif Dialogue Window + 3-Button Bottom Bar */}
+        <article className="play-article">
+          <div className="play-byline">
+            {stageSpeaker ? <strong>{stageSpeaker}</strong> : <span />}
+          </div>
+
+          <div className="play-speech" id="play-speech" ref={speechRef}>
+            {stageText}
+            {busy && <div className="play-thinking">思考中…</div>}
+          </div>
+
+          <div className="play-tools">
+            <button
+              type="button"
+              className="play-round-btn play-log-btn"
+              onClick={() => setOverlay(overlay === 'log' ? null : 'log')}
+              aria-label="对话记录"
+            >
+              记录
+            </button>
+            <button
+              type="button"
+              className="play-ghost-btn"
+              disabled={busy}
+              onClick={() => setOverlay(overlay === 'actions' ? null : 'actions')}
+            >
+              行动
+            </button>
+            <button
+              type="button"
+              className="play-ivory-btn"
+              disabled={busy}
+              onClick={() => setOverlay(overlay === 'reply' ? null : 'reply')}
+            >
+              回复
+            </button>
+          </div>
+        </article>
+
+        {/* Overlay: Actions Bottom Sheet */}
+        {overlay === 'actions' && (
+          <div className="play-backdrop" onClick={() => setOverlay(null)}>
+            <div
+              className="play-sheet"
+              role="dialog"
+              aria-label="选择行动"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="play-sheet-header">
+                <h2>行动</h2>
                 <button
                   type="button"
-                  className="play-hud-btn"
-                  onClick={() => setSheet(null)}
+                  className="play-sheet-close"
+                  onClick={() => setOverlay(null)}
+                  aria-label="关闭"
                 >
-                  <X size={14} />
+                  <X size={20} />
+                </button>
+              </div>
+              <div className="play-sheet-body">
+                {game.choices.length === 0 ? (
+                  <p className="play-empty-note">当前没有预设行动，可点击「回复」自由输入。</p>
+                ) : (
+                  game.choices.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className="play-row"
+                      disabled={busy}
+                      onClick={() => void handleChoose(c.label)}
+                    >
+                      <span className="play-row-text">
+                        <span>{c.label}</span>
+                        {c.hint && <small>{c.hint}</small>}
+                      </span>
+                      <ChevronRight size={18} className="play-row-arrow" />
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Overlay: Reply Bottom Sheet (IME-safe) */}
+        {overlay === 'reply' && (
+          <div className="play-backdrop" onClick={() => setOverlay(null)}>
+            <div
+              className="play-sheet"
+              role="dialog"
+              aria-label="自由回复"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="play-sheet-header">
+                <h2>回复 {activeCast?.name || game.characterName}</h2>
+                <button
+                  type="button"
+                  className="play-sheet-close"
+                  onClick={() => setOverlay(null)}
+                  aria-label="关闭"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+              <form className="play-sheet-body" onSubmit={(e) => void handleSubmitReply(e)}>
+                <textarea
+                  ref={replyInputRef}
+                  className="play-reply-textarea"
+                  rows={3}
+                  value={inputText}
+                  onChange={(e) => setInputText(e.target.value)}
+                  onCompositionStart={() => setIsComposing(true)}
+                  onCompositionEnd={() => setIsComposing(false)}
+                  onKeyDown={handleReplyKeyDown}
+                  placeholder="写下你要说的话或行动…"
+                  disabled={busy}
+                />
+                <p className="play-reply-hint">按 Enter 发送，Shift + Enter 换行</p>
+                <button
+                  type="submit"
+                  className="play-primary-btn"
+                  disabled={busy || !inputText.trim()}
+                >
+                  {busy ? '正在回应…' : '发送'}
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* Overlay: Conversation History Drawer (记录) */}
+        {overlay === 'log' && (
+          <div className="play-backdrop" onClick={() => setOverlay(null)}>
+            <div
+              className="play-drawer"
+              role="dialog"
+              aria-label="对话记录"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="play-sheet-header">
+                <h2>记录 · 第 {game.turn} 回合</h2>
+                <button
+                  type="button"
+                  className="play-sheet-close"
+                  onClick={() => setOverlay(null)}
+                  aria-label="关闭"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+              <div className="play-sheet-body play-log-body" ref={logBodyRef}>
+                {game.log.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className={`play-log-entry ${entry.role === 'player' ? 'is-player' : ''}`}
+                  >
+                    <div className="play-log-meta">
+                      <strong>
+                        {entry.role === 'player'
+                          ? '你'
+                          : entry.speaker || '旁白'}
+                      </strong>
+                      {entry.locationName && <small>{entry.locationName}</small>}
+                    </div>
+                    {entry.paragraphs.map((p, idx) => (
+                      <p key={idx}>{p}</p>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Overlay: Menu Drawer (地点 / 状态 / 人物 / 存档 / API / Studio / 导出 / 主题) */}
+        {overlay === 'menu' && (
+          <div className="play-backdrop" onClick={() => setOverlay(null)}>
+            <div
+              className="play-sheet play-menu-sheet"
+              role="dialog"
+              aria-label="菜单"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="play-sheet-header">
+                <div className="play-sheet-title-wrap">
+                  {menuSub !== 'home' && (
+                    <button
+                      type="button"
+                      className="play-sheet-close"
+                      onClick={() => setMenuSub('home')}
+                      aria-label="返回菜单"
+                    >
+                      <ChevronLeft size={20} />
+                    </button>
+                  )}
+                  <h2>
+                    {menuSub === 'home'
+                      ? game.title
+                      : menuSub === 'places'
+                        ? '切换地点'
+                        : menuSub === 'status'
+                          ? '状态与背包'
+                          : '出场人物'}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  className="play-sheet-close"
+                  onClick={() => setOverlay(null)}
+                  aria-label="关闭"
+                >
+                  <X size={20} />
                 </button>
               </div>
 
-              {sheet === 'places' &&
-                game.locations.map((loc) => (
-                  <button
-                    key={loc.id}
-                    type="button"
-                    className={`play-sheet-row ${loc.id === game.currentLocationId ? 'current' : ''}`}
-                    onClick={() => {
-                      onSwitchLocation(loc.id);
-                      setSheet(null);
-                    }}
-                  >
-                    {loc.backdropUrl && (
-                      <img className="play-sheet-thumb" src={loc.backdropUrl} alt={loc.name} />
-                    )}
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <div style={{ fontWeight: 700, fontSize: 14 }}>{loc.name}</div>
-                      {loc.description && (
-                        <div style={{ fontSize: 12, opacity: 0.72, marginTop: 2 }}>
-                          {loc.description.slice(0, 68)}
-                        </div>
-                      )}
-                    </div>
-                  </button>
-                ))}
+              <div className="play-sheet-body">
+                {menuSub === 'home' && (
+                  <>
+                    <button
+                      type="button"
+                      className="play-row"
+                      onClick={() => setMenuSub('places')}
+                    >
+                      <span className="play-row-icon">
+                        <Compass size={18} />
+                      </span>
+                      <span className="play-row-text">
+                        <span>切换地点</span>
+                        <small>当前：{currentLoc?.name || '默认场景'}</small>
+                      </span>
+                      <ChevronRight size={18} className="play-row-arrow" />
+                    </button>
 
-              {sheet === 'status' && (
-                <>
-                  <div style={{ fontSize: 12.5, opacity: 0.8, lineHeight: 1.5 }}>
-                    当前目标：{game.objective}
-                  </div>
-                  {game.stats.map((s) => {
-                    const pct = Math.max(0, Math.min(100, ((s.value - s.min) / Math.max(1, s.max - s.min)) * 100));
-                    return (
-                      <div className="play-meter" key={s.id}>
-                        <div className="play-meter-top">
-                          <span>{s.label}</span>
-                          <strong style={{ color: 'var(--fw-accent)' }}>
-                            {s.value}
-                            {s.unit || ''}
-                          </strong>
-                        </div>
-                        <div className="play-meter-bar">
-                          <div className="play-meter-fill" style={{ width: `${pct}%` }} />
-                        </div>
+                    <button
+                      type="button"
+                      className="play-row"
+                      onClick={() => setMenuSub('status')}
+                    >
+                      <span className="play-row-icon">
+                        <HeartPulse size={18} />
+                      </span>
+                      <span className="play-row-text">
+                        <span>状态与背包</span>
+                        <small>
+                          第 {game.turn} 回合
+                          {game.stats.length > 0
+                            ? ` · ${game.stats
+                                .slice(0, 3)
+                                .map((s) => `${s.label} ${s.value}${s.unit || ''}`)
+                                .join(' / ')}`
+                            : ''}
+                        </small>
+                      </span>
+                      <ChevronRight size={18} className="play-row-arrow" />
+                    </button>
+
+                    <button
+                      type="button"
+                      className="play-row"
+                      onClick={() => setMenuSub('cast')}
+                    >
+                      <span className="play-row-icon">
+                        <Users size={18} />
+                      </span>
+                      <span className="play-row-text">
+                        <span>出场人物</span>
+                        <small>当前：{activeCast?.name || game.characterName}</small>
+                      </span>
+                      <ChevronRight size={18} className="play-row-arrow" />
+                    </button>
+
+                    <button
+                      type="button"
+                      className="play-row"
+                      onClick={() => {
+                        setOverlay(null);
+                        onOpenSaves();
+                      }}
+                    >
+                      <span className="play-row-icon">
+                        <Save size={18} />
+                      </span>
+                      <span className="play-row-text">
+                        <span>本地存档 / 读档</span>
+                        <small>保存当前进度或恢复历史存档</small>
+                      </span>
+                      <ChevronRight size={18} className="play-row-arrow" />
+                    </button>
+
+                    <button
+                      type="button"
+                      className="play-row"
+                      onClick={() => {
+                        setOverlay(null);
+                        onOpenApi();
+                      }}
+                    >
+                      <span className="play-row-icon">
+                        <Settings size={18} />
+                      </span>
+                      <span className="play-row-text">
+                        <span>API 设置</span>
+                        <small>作者请客 / 填自己的 Key / 离线模式</small>
+                      </span>
+                      <ChevronRight size={18} className="play-row-arrow" />
+                    </button>
+
+                    <button
+                      type="button"
+                      className="play-row"
+                      onClick={() => {
+                        setOverlay(null);
+                        onOpenStudio();
+                      }}
+                    >
+                      <span className="play-row-icon">
+                        <Sliders size={18} />
+                      </span>
+                      <span className="play-row-text">
+                        <span>编辑蓝图（Studio）</span>
+                        <small>调整世界观、角色设定、地点与数值</small>
+                      </span>
+                      <ChevronRight size={18} className="play-row-arrow" />
+                    </button>
+
+                    <button
+                      type="button"
+                      className="play-row"
+                      onClick={() => {
+                        setOverlay(null);
+                        onOpenEditor();
+                      }}
+                    >
+                      <span className="play-row-icon">
+                        <Sliders size={18} />
+                      </span>
+                      <span className="play-row-text">
+                        <span>快速编辑器</span>
+                        <small>快速微调角色与提示词</small>
+                      </span>
+                      <ChevronRight size={18} className="play-row-arrow" />
+                    </button>
+
+                    <button
+                      type="button"
+                      className="play-row"
+                      onClick={() => {
+                        setOverlay(null);
+                        onOpenShare();
+                      }}
+                    >
+                      <span className="play-row-icon">
+                        <Share2 size={18} />
+                      </span>
+                      <span className="play-row-text">
+                        <span>导出单文件 HTML / 分享链接</span>
+                        <small>生成短链或离线独立 HTML</small>
+                      </span>
+                      <ChevronRight size={18} className="play-row-arrow" />
+                    </button>
+
+                    <button
+                      type="button"
+                      className="play-row"
+                      disabled={pixverseBusy}
+                      onClick={() => {
+                        setOverlay(null);
+                        void onTriggerPixverse();
+                      }}
+                    >
+                      <span className="play-row-icon">
+                        <Film size={18} />
+                      </span>
+                      <span className="play-row-text">
+                        <span>
+                          {pixverseBusy ? '正在生成动态画面…' : '生成动态画面（PixVerse）'}
+                        </span>
+                        <small>按需为当前角色生成动态循环</small>
+                      </span>
+                      <ChevronRight size={18} className="play-row-arrow" />
+                    </button>
+
+                    <div className="play-theme-block">
+                      <div className="play-theme-label">舞台主题</div>
+                      <div className="play-theme-chips">
+                        {FEATURED_THEMES.map((tid) => (
+                          <button
+                            key={tid}
+                            type="button"
+                            className={`play-theme-chip ${game.hudTheme === tid ? 'active' : ''}`}
+                            onClick={() => onChangeTheme(tid)}
+                          >
+                            {HUD_THEMES[tid].name}
+                          </button>
+                        ))}
                       </div>
-                    );
-                  })}
-                  {game.inventory.length > 0 && (
-                    <div style={{ marginTop: 6 }}>
-                      <div style={{ fontSize: 12, opacity: 0.7, marginBottom: 6 }}>随身物品</div>
-                      {game.inventory.map((it) => (
-                        <div className="play-meter" key={it.id} style={{ marginBottom: 6 }}>
+                    </div>
+                  </>
+                )}
+
+                {menuSub === 'places' &&
+                  game.locations.map((loc) => (
+                    <button
+                      key={loc.id}
+                      type="button"
+                      className={`play-row ${loc.id === game.currentLocationId ? 'current' : ''}`}
+                      onClick={() => {
+                        onSwitchLocation(loc.id);
+                        setOverlay(null);
+                      }}
+                    >
+                      {loc.backdropUrl && (
+                        <img
+                          className="play-thumb"
+                          src={loc.backdropUrl}
+                          alt={loc.name}
+                        />
+                      )}
+                      <span className="play-row-text">
+                        <span>{loc.name}</span>
+                        {loc.description && <small>{loc.description.slice(0, 72)}</small>}
+                      </span>
+                    </button>
+                  ))}
+
+                {menuSub === 'status' && (
+                  <div className="play-status-panel">
+                    {game.objective && (
+                      <div className="play-objective-box">
+                        <small>当前目标</small>
+                        <p>{game.objective}</p>
+                      </div>
+                    )}
+
+                    <div className="play-status-meta">
+                      <span>回合：{game.turn}</span>
+                      {game.timeLabel && <span>时间：{game.timeLabel}</span>}
+                      {game.statusTags.map((t) => (
+                        <span key={t.key}>
+                          {t.key}：{t.value}
+                        </span>
+                      ))}
+                    </div>
+
+                    {game.stats.map((s) => {
+                      const pct = Math.max(
+                        0,
+                        Math.min(100, ((s.value - s.min) / Math.max(1, s.max - s.min)) * 100)
+                      );
+                      return (
+                        <div className="play-meter" key={s.id}>
                           <div className="play-meter-top">
-                            <strong>{it.name}</strong>
-                            <span>×{it.qty}</span>
+                            <span>{s.label}</span>
+                            <strong>
+                              {s.value}
+                              {s.unit || ''}
+                            </strong>
                           </div>
-                          {it.description && (
-                            <div style={{ fontSize: 12, opacity: 0.72 }}>{it.description}</div>
-                          )}
+                          <div className="play-meter-bar">
+                            <div className="play-meter-fill" style={{ width: `${pct}%` }} />
+                          </div>
                         </div>
-                      ))}
-                    </div>
-                  )}
-                </>
-              )}
+                      );
+                    })}
 
-              {sheet === 'cast' &&
-                game.cast.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    className={`play-sheet-row ${c.id === game.activeCastId ? 'current' : ''}`}
-                    onClick={() => {
-                      onSelectCast(c.id);
-                      setSheet(null);
-                    }}
-                  >
-                    {c.bustUrl && (
-                      <img
-                        className="play-sheet-thumb"
-                        src={c.bustUrl}
-                        alt={c.name}
-                        style={{ objectPosition: 'center top' }}
-                      />
-                    )}
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <div style={{ fontWeight: 700, fontSize: 14 }}>
-                        {c.name}
-                        {c.role ? <span style={{ fontWeight: 400, opacity: 0.7, marginLeft: 6, fontSize: 12 }}>{c.role}</span> : null}
+                    {game.inventory.length > 0 && (
+                      <div className="play-inv-section">
+                        <div className="play-theme-label">随身物品</div>
+                        {game.inventory.map((it) => (
+                          <div className="play-inv-item" key={it.id}>
+                            <div className="play-meter-top">
+                              <strong>{it.name}</strong>
+                              <span>×{it.qty}</span>
+                            </div>
+                            {it.description && <small>{it.description}</small>}
+                          </div>
+                        ))}
                       </div>
-                      {c.personality && (
-                        <div style={{ fontSize: 12, opacity: 0.72, marginTop: 2 }}>
-                          {c.personality.slice(0, 72)}
-                        </div>
-                      )}
-                    </div>
-                  </button>
-                ))}
-
-              {sheet === 'menu' && (
-                <>
-                  <button
-                    type="button"
-                    className="play-sheet-row"
-                    onClick={() => {
-                      setSheet(null);
-                      onOpenStudio();
-                    }}
-                  >
-                    <Sliders size={16} />
-                    <span>打开线上修改页（拆解后台结构 & 源码）</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="play-sheet-row"
-                    onClick={() => {
-                      setSheet(null);
-                      onOpenEditor();
-                    }}
-                  >
-                    <Sliders size={16} />
-                    <span>快捷抽屉修改（不离开当前回合）</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="play-sheet-row"
-                    onClick={() => {
-                      setSheet(null);
-                      onOpenSaves();
-                    }}
-                  >
-                    <Save size={16} />
-                    <span>多槽位存档 &amp; JSON 备份</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="play-sheet-row"
-                    onClick={() => {
-                      setSheet(null);
-                      onOpenShare();
-                    }}
-                  >
-                    <Share2 size={16} />
-                    <span>一键导出独立单文件 .html / 分享链接</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="play-sheet-row"
-                    disabled={pixverseBusy}
-                    onClick={() => {
-                      setSheet(null);
-                      void onTriggerPixverse();
-                    }}
-                  >
-                    <Film size={16} />
-                    <span>{pixverseBusy ? '正在生成动态画面...' : '生成动态画面（按需触发 PixVerse）'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="play-sheet-row"
-                    onClick={() => {
-                      setSheet(null);
-                      onOpenApi();
-                    }}
-                  >
-                    <Settings size={16} />
-                    <span>API 设置（作者请客 / 填自己的 Key / 离线模式）</span>
-                  </button>
-
-                  <div style={{ marginTop: 6 }}>
-                    <div style={{ fontSize: 12, opacity: 0.7, marginBottom: 6 }}>切换舞台主题</div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                      {FEATURED_THEMES.map((tid) => (
-                        <button
-                          key={tid}
-                          type="button"
-                          className={`play-hud-btn ${game.hudTheme === tid ? 'active' : ''}`}
-                          onClick={() => onChangeTheme(tid)}
-                        >
-                          {HUD_THEMES[tid].name}
-                        </button>
-                      ))}
-                    </div>
+                    )}
                   </div>
-                </>
-              )}
+                )}
+
+                {menuSub === 'cast' &&
+                  game.cast.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className={`play-row ${c.id === game.activeCastId ? 'current' : ''}`}
+                      onClick={() => {
+                        onSelectCast(c.id);
+                        setOverlay(null);
+                      }}
+                    >
+                      {c.bustUrl && (
+                        <img
+                          className="play-thumb play-thumb-cast"
+                          src={c.bustUrl}
+                          alt={c.name}
+                        />
+                      )}
+                      <span className="play-row-text">
+                        <span>{c.name}</span>
+                        <small>{c.role}</small>
+                      </span>
+                    </button>
+                  ))}
+              </div>
             </div>
           </div>
         )}
