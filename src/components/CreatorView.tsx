@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { parseUploadedCardFile } from '../lib/pngCardParser';
 import { compileCardToGame, extractRawFromPromptText } from '../lib/compiler';
@@ -57,6 +57,22 @@ const INITIAL_STEPS: BuildStep[] = [
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Percentage window for each of the 4 steps. Not exact — it only has to keep climbing. */
+const STEP_RANGE: Array<{ from: number; to: number }> = [
+  { from: 4, to: 22 },
+  { from: 22, to: 66 },
+  { from: 68, to: 86 },
+  { from: 88, to: 98 },
+];
+
+/** Minimum time each step stays on screen during fast local generation (~1.4s total). */
+const STEP_MIN_MS = [320, 420, 340, 340];
+
+async function holdStep(stepIndex: number, startedAt: number) {
+  const left = STEP_MIN_MS[stepIndex] - (performance.now() - startedAt);
+  if (left > 0) await sleep(left);
+}
+
 export const CreatorView: React.FC<Props> = ({
   shellMode,
   hudTheme,
@@ -80,6 +96,52 @@ export const CreatorView: React.FC<Props> = ({
   const [steps, setSteps] = useState<BuildStep[] | null>(null);
   const [result, setResult] = useState<BuiltResult | null>(null);
   const [copiedWhich, setCopiedWhich] = useState<'play' | 'studio' | null>(null);
+  const [percent, setPercent] = useState(0);
+  const [activeStep, setActiveStep] = useState(0);
+  const [runId, setRunId] = useState(0);
+  const progressCardRef = useRef<HTMLElement | null>(null);
+  const stageRef = useRef(0);
+  const percentRef = useRef(0);
+  const timerRef = useRef<number | null>(null);
+
+  const stopPercentTimer = () => {
+    if (timerRef.current != null) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+
+  const startPercentTimer = () => {
+    stopPercentTimer();
+    timerRef.current = window.setInterval(() => {
+      const stage = stageRef.current;
+      if (stage < 0 || stage > 3) return;
+      const { from, to } = STEP_RANGE[stage];
+      let cur = percentRef.current;
+      if (cur < from) cur = from;
+      let next: number;
+      if (stage === 1) {
+        // Ease asymptotically toward 66% so a slow DeepSeek call never looks frozen or finishes early.
+        next = cur + Math.max(0.08, (to - cur) * 0.055);
+        next = Math.min(next, to - 0.4);
+      } else {
+        next = Math.min(to, cur + Math.max(0.35, (to - cur) * 0.16));
+      }
+      percentRef.current = next;
+      setPercent(next);
+    }, 70);
+  };
+
+  useEffect(() => () => stopPercentTimer(), []);
+
+  // Mobile: bring the live percentage + spinner into view as soon as generation starts.
+  useEffect(() => {
+    if (runId === 0) return;
+    const id = window.requestAnimationFrame(() => {
+      progressCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [runId]);
 
   const setStep = (idx: number, status: BuildStep['status'], detail?: string) => {
     setSteps((prev) =>
@@ -96,33 +158,51 @@ export const CreatorView: React.FC<Props> = ({
     setErr(null);
     setResult(null);
     setSteps(INITIAL_STEPS.map((s, i) => ({ ...s, status: i === 0 ? 'active' : 'pending' })));
+    stageRef.current = 0;
+    percentRef.current = 4;
+    setActiveStep(0);
+    setPercent(4);
+    setRunId((n) => n + 1);
+    startPercentTimer();
 
     try {
+      const step0At = performance.now();
       const { raw, summary } = await loader();
+      await holdStep(0, step0At);
       setStep(0, 'done', summary);
 
+      stageRef.current = 1;
+      setActiveStep(1);
       setStep(
         1,
         'active',
         apiConfig.mode === 'offline' ? '本地骨架编译器构建中…' : '正在调用 DeepSeek 编译玩法骨架…'
       );
-      await sleep(120);
+      const step1At = performance.now();
       const { game, usedAi } = await compileCardToGame(raw, shellMode, hudTheme, apiConfig);
+      await holdStep(1, step1At);
       setStep(
         1,
         'done',
         `${usedAi ? 'AI 编译' : '本地编译'} · ${game.locations.length} 场景 · ${game.stats.length} 数值 · ${game.choices.length} 选项`
       );
 
+      stageRef.current = 2;
+      setActiveStep(2);
       setStep(2, 'active', '正在打包立绘、底图与视觉主题…');
-      await sleep(120);
+      const step2At = performance.now();
+      await sleep(40);
+      await holdStep(2, step2At);
       setStep(
         2,
         'done',
         `${game.portraitUrl ? '已嵌入角色立绘' : '已配置默认立绘位'} · 皮肤 ${HUD_THEMES[game.hudTheme]?.name || game.hudTheme}`
       );
 
+      stageRef.current = 3;
+      setActiveStep(3);
       setStep(3, 'active', '正在生成游玩链接与线上后台修改页…');
+      const step3At = performance.now();
       onGameCreated(game);
 
       let playUrl = '';
@@ -151,13 +231,19 @@ export const CreatorView: React.FC<Props> = ({
         studioUrl = `${base}#studio=${encodeURIComponent(game.id)}`;
       }
 
+      await holdStep(3, step3At);
       setStep(
         3,
         'done',
         isShortLink ? `云端短链已生成（#${cloudId}）` : '已生成即开游玩链接与线上后台修改页'
       );
+      stopPercentTimer();
+      stageRef.current = 4;
+      percentRef.current = 100;
+      setPercent(100);
       setResult({ game, playUrl, studioUrl, isShortLink, cloudId, cloudEditToken });
     } catch (e) {
+      stopPercentTimer();
       setErr(e instanceof Error ? e.message : '导入失败，请换一张角色卡或改用粘贴设定。');
     } finally {
       setBusy(false);
@@ -247,7 +333,7 @@ export const CreatorView: React.FC<Props> = ({
 
             {/* Progress Rail + Dual-Link Result Card */}
             {steps && (
-              <section className="progress-card" aria-live="polite">
+              <section className="progress-card" aria-live="polite" ref={progressCardRef}>
                 <div className="progress-head">
                   <div>
                     <div className="progress-kicker">
@@ -258,15 +344,41 @@ export const CreatorView: React.FC<Props> = ({
                     </h2>
                   </div>
                   <span className={`progress-badge ${result ? 'done' : 'running'}`}>
-                    {result ? '4 / 4 完成' : '生成中'}
+                    {result ? '已完成 · 100%' : `${Math.min(98, Math.round(percent))}%`}
                   </span>
+                </div>
+
+                <div className="progress-meter">
+                  <div className="progress-meter-head">
+                    <span className="progress-meter-label">
+                      {result
+                        ? '04 生成游玩链接与线上后台页'
+                        : `${steps[activeStep]?.code ?? '01'} ${steps[activeStep]?.label ?? '解析角色卡 / 设定'}`}
+                    </span>
+                    <span className="progress-meter-pct">
+                      {result ? '已完成 · 100%' : `${Math.min(98, Math.round(percent))}%`}
+                    </span>
+                  </div>
+                  <div
+                    className="progress-meter-track"
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={result ? 100 : Math.min(98, Math.round(percent))}
+                  >
+                    <div
+                      className={`progress-meter-fill ${result ? 'done' : 'running'}`}
+                      style={{ width: `${result ? 100 : Math.min(98, percent)}%` }}
+                    />
+                  </div>
                 </div>
 
                 <div className="progress-rail" aria-hidden="true">
                   {steps.map((step, idx) => (
                     <React.Fragment key={step.code}>
                       <div className={`rail-node ${step.status}`}>
-                        {step.status === 'done' ? '✓' : step.code}
+                        {step.status === 'active' && <span className="rail-spinner" aria-hidden="true" />}
+                        <span className="rail-node-label">{step.status === 'done' ? '✓' : step.code}</span>
                       </div>
                       {idx < steps.length - 1 && (
                         <div className={`rail-line ${step.status === 'done' ? 'done' : ''}`} />
@@ -282,7 +394,13 @@ export const CreatorView: React.FC<Props> = ({
                       <div className="step-body">
                         <div className="step-label">{step.label}</div>
                         <div className="step-detail">{step.detail}</div>
+                        {step.status === 'active' && !result && (
+                          <div className="step-live">正在处理中…</div>
+                        )}
                       </div>
+                      {step.status === 'active' && !result && (
+                        <span className="step-spinner" aria-hidden="true" />
+                      )}
                     </li>
                   ))}
                 </ol>
