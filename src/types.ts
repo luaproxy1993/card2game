@@ -1,10 +1,14 @@
 export type GameShellMode = 'theater' | 'adventure' | 'raising';
 
-export type ThemeId =
-  | 'midnight-theater'
-  | 'british-study'
-  | 'neon-rain'
-  | 'ink-parchment';
+export type HudThemeId =
+  | 'obsidian_gold'
+  | 'parchment_ink'
+  | 'daylight_glass'
+  | 'slate_dossier'
+  | 'astral_velvet'
+  | 'neon_noir'
+  | 'crimson_court'
+  | 'market_amber';
 
 export interface StatDef {
   id: string;
@@ -13,6 +17,21 @@ export interface StatDef {
   min: number;
   max: number;
   unit?: string;
+}
+
+export interface StatusTag {
+  key: string;
+  value: string;
+}
+
+export interface CastMember {
+  id: string;
+  name: string;
+  role: string;
+  personality: string;
+  speechStyle?: string;
+  bustUrl: string;
+  homeScene?: string;
 }
 
 export interface LocationDef {
@@ -34,38 +53,31 @@ export interface ChoiceOption {
   id: string;
   label: string;
   hint?: string;
+  intent?: string;
 }
 
-export interface HistoryEntry {
+export interface LogEntry {
+  id: string;
+  role: 'narrator' | 'player';
+  speaker?: string;
+  paragraphs: string[];
   turn: number;
-  playerAction?: string;
-  narration: string;
-  speaker: string;
-  speech: string;
-  locationName: string;
-  statDeltas?: Record<string, number>;
+  locationName?: string;
   timestamp: number;
-}
-
-export interface ScriptedBranch {
-  keywords: string[];
-  narration: string;
-  speech: string;
-  locationId?: string;
-  statChanges?: Record<string, number>;
-  addItems?: InventoryItem[];
-  objective?: string;
-  choices: ChoiceOption[];
 }
 
 export interface GamePackage {
   id: string;
   title: string;
   subtitle: string;
+  sourceLabel: string;
   shellMode: GameShellMode;
-  theme: ThemeId;
+  hudTheme: HudThemeId;
+  coverUrl: string;
   characterName: string;
   characterRole: string;
+  activeCastId: string;
+  cast: CastMember[];
   portraitUrl: string;
   backdropUrl: string;
   worldSummary: string;
@@ -77,16 +89,16 @@ export interface GamePackage {
   currentLocationId: string;
   locations: LocationDef[];
   stats: StatDef[];
+  statusTags: StatusTag[];
   inventory: InventoryItem[];
   currentNarration: string;
   currentSpeaker: string;
   currentSpeech: string;
   choices: ChoiceOption[];
-  history: HistoryEntry[];
-  scriptedBranches?: ScriptedBranch[];
+  log: LogEntry[];
   pixverseVideoUrl?: string;
   createdAt: number;
-  sourceKind?: 'demo' | 'png' | 'json' | 'prompt';
+  sourceKind?: 'showcase' | 'png' | 'json' | 'prompt';
 }
 
 export interface ImportedCardRaw {

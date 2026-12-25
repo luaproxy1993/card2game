@@ -1,8 +1,8 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
-import './styles/themes.css';
-import './styles/app.css';
+import './styles/studio.css';
+import './styles/play.css';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

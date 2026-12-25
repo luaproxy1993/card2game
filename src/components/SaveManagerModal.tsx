@@ -30,7 +30,6 @@ export const SaveManagerModal: React.FC<Props> = ({
 }) => {
   const [slotName, setSlotName] = useState('');
   const importRef = useRef<HTMLInputElement | null>(null);
-
   if (!open) return null;
 
   const handleExportJson = () => {
@@ -45,9 +44,7 @@ export const SaveManagerModal: React.FC<Props> = ({
     try {
       const parsed = JSON.parse(await f.text()) as Record<string, unknown>;
       const pkg = (parsed.snapshot || parsed) as GamePackage;
-      if (!pkg || !pkg.locations || !pkg.stats) {
-        throw new Error('不是有效的 Card2Game 存档 JSON');
-      }
+      if (!pkg || !pkg.locations) throw new Error('不是有效的 Card2Game 存档 JSON');
       onImportJson(pkg);
       onClose();
     } catch (err) {
@@ -57,47 +54,40 @@ export const SaveManagerModal: React.FC<Props> = ({
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-header">
-          <h3 className="serif">多槽位存档管理</h3>
-          <button className="btn btn-sm btn-ghost" onClick={onClose}>
+    <div className="c2g-modal-bg" onClick={onClose}>
+      <div className="c2g-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="c2g-modal-head">
+          <h3>多槽位存档管理</h3>
+          <button type="button" className="c2g-btn ghost" onClick={onClose}>
             <X size={16} />
           </button>
         </div>
 
         <div style={{ display: 'flex', gap: 8 }}>
           <input
-            className="input"
-            placeholder={`存档备注（默认：${game.title} · 回合 ${game.turn}）`}
+            className="c2g-input"
+            placeholder={`存档名（默认：${game.title} · 回合 ${game.turn}）`}
             value={slotName}
             onChange={(e) => setSlotName(e.target.value)}
           />
           <button
             type="button"
-            className="btn btn-primary"
+            className="c2g-btn primary"
             onClick={() => {
               onSaveNew(slotName);
               setSlotName('');
             }}
           >
-            <Save size={15} />
-            <span>新建存档</span>
+            <Save size={14} /> 新建存档
           </button>
         </div>
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button type="button" className="btn btn-sm" onClick={handleExportJson}>
-            <Download size={14} />
-            <span>导出整局 .json</span>
+          <button type="button" className="c2g-btn" onClick={handleExportJson}>
+            <Download size={14} /> 导出整局 .json
           </button>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => importRef.current?.click()}
-          >
-            <Upload size={14} />
-            <span>导入 .json 存档</span>
+          <button type="button" className="c2g-btn" onClick={() => importRef.current?.click()}>
+            <Upload size={14} /> 导入 .json 存档
           </button>
           <input
             ref={importRef}
@@ -110,23 +100,21 @@ export const SaveManagerModal: React.FC<Props> = ({
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           {slots.length === 0 ? (
-            <div style={{ fontSize: 13, color: 'var(--muted)', padding: '12px 0' }}>
-              还没有本地存档，点上方「新建存档」即可随时保存当前进度。
-            </div>
+            <div style={{ fontSize: 13, color: '#5c4d45' }}>暂无本地存档，点击「新建存档」保存当前进度。</div>
           ) : (
             slots.map((s) => (
-              <div className="slot-item" key={s.id}>
-                <div className="slot-info">
-                  <strong>{s.name}</strong>
-                  <span>
+              <div className="c2g-slot" key={s.id}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <strong style={{ display: 'block', fontSize: 14 }}>{s.name}</strong>
+                  <span style={{ display: 'block', fontSize: 12, color: '#5c4d45' }}>
                     回合 {s.turn} · {s.locationName} · {s.statSummary}
                   </span>
-                  <span>{new Date(s.savedAt).toLocaleString('zh-CN')}</span>
                 </div>
-                <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                <div style={{ display: 'flex', gap: 5, flexShrink: 0 }}>
                   <button
                     type="button"
-                    className="btn btn-sm btn-primary"
+                    className="c2g-btn primary"
+                    style={{ padding: '5px 10px', fontSize: 12 }}
                     onClick={() => {
                       onLoadSlot(s);
                       onClose();
@@ -136,16 +124,17 @@ export const SaveManagerModal: React.FC<Props> = ({
                   </button>
                   <button
                     type="button"
-                    className="btn btn-sm"
+                    className="c2g-btn"
+                    style={{ padding: '5px 9px', fontSize: 12 }}
                     onClick={() => onOverwrite(s.id)}
                   >
                     覆盖
                   </button>
                   <button
                     type="button"
-                    className="btn btn-sm btn-ghost"
+                    className="c2g-btn ghost"
+                    style={{ padding: '5px 6px' }}
                     onClick={() => onDeleteSlot(s.id)}
-                    aria-label="删除存档"
                   >
                     <Trash2 size={14} />
                   </button>

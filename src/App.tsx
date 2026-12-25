@@ -1,35 +1,48 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, BookOpen, Github, Settings, Sparkles } from 'lucide-react';
 import { ApiSettingsModal } from './components/ApiSettingsModal';
+import { CreatorView } from './components/CreatorView';
 import { EditorDrawer } from './components/EditorDrawer';
-import { GameStage } from './components/GameStage';
-import { ImportStudio } from './components/ImportStudio';
+import { LibraryView } from './components/LibraryView';
+import { PlayView } from './components/PlayView';
 import { SaveManagerModal } from './components/SaveManagerModal';
 import { ShareModal } from './components/ShareModal';
-import { createFallbackPortrait, DEMO_ART } from './lib/artwork';
 import { compileCardToGame, extractRawFromPromptText } from './lib/compiler';
 import { requestPixverseVisual, runGameTurn } from './lib/engine';
+import { buildStandaloneHtml } from './lib/htmlExporter';
+import { loadShowcaseGames } from './lib/showcaseLoader';
 import {
   decodeGameFromShareHash,
   deleteSaveSlot,
+  downloadTextFile,
+  encodeGameToShareHash,
   loadApiConfig,
   loadSaveSlots,
+  loadUserGames,
   saveApiConfig,
   saveToSlot,
+  upsertUserGame,
 } from './lib/storage';
 import type {
   ApiConfig,
   GamePackage,
   GameShellMode,
+  HudThemeId,
   ImportedCardRaw,
   SaveSlot,
   StatDeltaToast,
-  ThemeId,
 } from './types';
 
+type ViewName = 'creator' | 'library' | 'play';
+
 export const App: React.FC = () => {
-  const [studioMode, setStudioMode] = useState<GameShellMode>('theater');
-  const [studioTheme, setStudioTheme] = useState<ThemeId>('british-study');
+  const [view, setView] = useState<ViewName>('creator');
+  const [shellMode, setShellMode] = useState<GameShellMode>('theater');
+  const [hudTheme, setHudTheme] = useState<HudThemeId>('obsidian_gold');
+
+  const [showcaseGames, setShowcaseGames] = useState<GamePackage[]>([]);
+  const [userGames, setUserGames] = useState<GamePackage[]>(() => loadUserGames());
+  const [loadingLibrary, setLoadingLibrary] = useState(true);
+
   const [activeGame, setActiveGame] = useState<GamePackage | null>(null);
   const [apiConfig, setApiConfig] = useState<ApiConfig>(() => loadApiConfig());
   const [saveSlots, setSaveSlots] = useState<SaveSlot[]>(() => loadSaveSlots());
@@ -37,6 +50,7 @@ export const App: React.FC = () => {
   const [compiling, setCompiling] = useState(false);
   const [turnBusy, setTurnBusy] = useState(false);
   const [pixverseBusy, setPixverseBusy] = useState(false);
+  const [recentDeltas, setRecentDeltas] = useState<Record<string, number>>({});
   const [deltaToasts, setDeltaToasts] = useState<StatDeltaToast[]>([]);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -45,103 +59,120 @@ export const App: React.FC = () => {
   const [shareOpen, setShareOpen] = useState(false);
   const [apiOpen, setApiOpen] = useState(false);
 
-  const notify = (msg: string) => {
-    setToastMsg(msg);
-  };
+  const notify = (msg: string) => setToastMsg(msg);
 
   useEffect(() => {
     if (!toastMsg) return;
-    const t = window.setTimeout(() => setToastMsg(null), 3200);
+    const t = window.setTimeout(() => setToastMsg(null), 3000);
     return () => window.clearTimeout(t);
   }, [toastMsg]);
 
-  // Auto-load shared game from #c2g=... URL hash
+  useEffect(() => {
+    void loadShowcaseGames()
+      .then((list) => setShowcaseGames(list))
+      .catch(() => notify('作品库加载失败，请刷新重试'))
+      .finally(() => setLoadingLibrary(false));
+  }, []);
+
+  // Auto-load #c2g=... share link
   useEffect(() => {
     if (!window.location.hash.startsWith('#c2g=')) return;
     void decodeGameFromShareHash(window.location.hash).then((partial) => {
       if (!partial || !partial.title || !partial.locations) return;
-      const theme = (partial.theme as ThemeId) || 'british-study';
-      const fallbackBackdrop =
-        theme === 'ink-parchment'
-          ? DEMO_ART.manorBackdrop
-          : theme === 'midnight-theater' || theme === 'neon-rain'
-            ? DEMO_ART.stationBackdrop
-            : DEMO_ART.studyBackdrop;
       const hydrated: GamePackage = {
         id: partial.id || `shared-${Date.now().toString(36)}`,
         title: partial.title,
-        subtitle: partial.subtitle || '来自好友分享的 Card2Game 游戏',
+        subtitle: partial.subtitle || '好友分享的游戏',
+        sourceLabel: partial.sourceLabel || '分享链接',
         shellMode: (partial.shellMode as GameShellMode) || 'theater',
-        theme,
+        hudTheme: (partial.hudTheme as HudThemeId) || 'obsidian_gold',
+        coverUrl: partial.coverUrl || partial.backdropUrl || '',
         characterName: partial.characterName || '主角',
-        characterRole: partial.characterRole || '故事角色',
-        portraitUrl:
-          partial.portraitUrl || createFallbackPortrait(partial.characterName || '角'),
-        backdropUrl: partial.backdropUrl || fallbackBackdrop,
+        characterRole: partial.characterRole || '',
+        activeCastId: partial.activeCastId || partial.cast?.[0]?.id || 'main',
+        cast: partial.cast || [],
+        portraitUrl: partial.portraitUrl || '',
+        backdropUrl: partial.backdropUrl || partial.locations[0]?.backdropUrl || '',
         worldSummary: partial.worldSummary || '',
         speechStyle: partial.speechStyle || '自然口语',
         systemPrompt: partial.systemPrompt || '',
-        turn: partial.turn || 1,
-        timeLabel: partial.timeLabel || '第 1 回合',
-        objective: partial.objective || '推进剧情',
+        turn: partial.turn || 0,
+        timeLabel: partial.timeLabel || '第 0 回合',
+        objective: partial.objective || '',
         currentLocationId: partial.currentLocationId || partial.locations[0].id,
         locations: partial.locations,
         stats: partial.stats || [],
+        statusTags: partial.statusTags || [],
         inventory: partial.inventory || [],
         currentNarration: partial.currentNarration || '',
-        currentSpeaker: partial.currentSpeaker || partial.characterName || '主角',
+        currentSpeaker: partial.currentSpeaker || partial.characterName || '',
         currentSpeech: partial.currentSpeech || '',
         choices: partial.choices || [],
-        history: partial.history || [],
+        log: partial.log || [],
         createdAt: Date.now(),
       };
       setActiveGame(hydrated);
+      setView('play');
       notify(`已加载分享游戏《${hydrated.title}》`);
     });
   }, []);
 
-  const currentTheme: ThemeId = activeGame ? activeGame.theme : studioTheme;
+  const allLibraryGames: GamePackage[] = [
+    ...userGames,
+    ...showcaseGames.filter((s) => !userGames.some((u) => u.id === s.id)),
+  ];
 
   const isLiveApi =
     (apiConfig.mode === 'sponsor' && Boolean(apiConfig.sponsorProxyUrl.trim())) ||
     (apiConfig.mode === 'byok' && Boolean(apiConfig.apiKey.trim()));
 
-  const apiBadgeLabel =
-    apiConfig.mode === 'sponsor'
-      ? apiConfig.sponsorProxyUrl.trim()
-        ? '作者请客 · 已连通'
-        : '作者请客 · 待填代理'
-      : apiConfig.mode === 'byok'
-        ? apiConfig.apiKey.trim()
-          ? `自带 Key · ${apiConfig.model}`
-          : '自带 Key · 未填写'
-        : '离线体验模式';
-
   const handleCompileRaw = async (raw: ImportedCardRaw) => {
     setCompiling(true);
     try {
-      const { game, usedAi, notice } = await compileCardToGame(
-        raw,
-        studioMode,
-        studioTheme,
-        apiConfig
-      );
+      const { game, usedAi, notice } = await compileCardToGame(raw, shellMode, hudTheme, apiConfig);
+      setUserGames(upsertUserGame(game));
       setActiveGame(game);
+      setView('play');
       if (notice) notify(notice);
-      else notify(usedAi ? `AI 已编译完成：《${game.title}》` : `已即时编译：《${game.title}》`);
+      else notify(usedAi ? `AI 编译完成：《${game.title}》` : `已生成：《${game.title}》`);
     } finally {
       setCompiling(false);
     }
   };
 
   const handleCompilePrompt = async (text: string) => {
-    const raw = extractRawFromPromptText(text);
-    await handleCompileRaw(raw);
+    await handleCompileRaw(extractRawFromPromptText(text));
   };
 
-  const handlePlayDemo = (demo: GamePackage) => {
-    setActiveGame(structuredClone(demo));
-    notify(`已进入《${demo.title}》`);
+  const handlePlayGame = (g: GamePackage) => {
+    setActiveGame(structuredClone(g));
+    setRecentDeltas({});
+    setView('play');
+  };
+
+  const handleExportHtml = (g: GamePackage) => {
+    const html = buildStandaloneHtml(g);
+    const filename = `${g.title.replace(/[^\w\u4e00-\u9fa5-]+/g, '_')}_card2game.html`;
+    downloadTextFile(filename, html, 'text/html;charset=utf-8');
+    notify(`已导出《${g.title}》单文件 HTML`);
+  };
+
+  const handleCopyShareLink = async (g: GamePackage) => {
+    const { hash } = await encodeGameToShareHash(g);
+    const url = window.location.origin + window.location.pathname + hash;
+    try {
+      await navigator.clipboard.writeText(url);
+      notify(`已复制《${g.title}》分享链接`);
+    } catch {
+      setActiveGame(structuredClone(g));
+      setShareOpen(true);
+    }
+  };
+
+  const handleEditFromLibrary = (g: GamePackage) => {
+    setActiveGame(structuredClone(g));
+    setView('play');
+    setEditorOpen(true);
   };
 
   const handleAction = async (actionText: string) => {
@@ -151,10 +182,11 @@ export const App: React.FC = () => {
       const { nextGame, deltas, notice } = await runGameTurn(activeGame, actionText, apiConfig);
       setActiveGame(nextGame);
       if (deltas.length > 0) {
-        setDeltaToasts((prev) => [...prev, ...deltas]);
-        window.setTimeout(() => {
-          setDeltaToasts((prev) => prev.filter((item) => !deltas.some((d) => d.id === item.id)));
-        }, 2700);
+        const rec: Record<string, number> = {};
+        for (const d of deltas) rec[d.label] = d.delta;
+        setRecentDeltas(rec);
+        setDeltaToasts(deltas);
+        window.setTimeout(() => setRecentDeltas({}), 3000);
       }
       if (notice) notify(notice);
     } finally {
@@ -166,12 +198,42 @@ export const App: React.FC = () => {
     if (!activeGame || locId === activeGame.currentLocationId) return;
     const loc = activeGame.locations.find((l) => l.id === locId);
     if (!loc) return;
+    const matchingCast = activeGame.cast.find((c) => c.homeScene === locId);
     setActiveGame({
       ...activeGame,
       currentLocationId: loc.id,
-      currentNarration: `你来到了「${loc.name}」。${loc.description}`,
+      backdropUrl: loc.backdropUrl || activeGame.backdropUrl,
+      activeCastId: matchingCast ? matchingCast.id : activeGame.activeCastId,
+      characterName: matchingCast ? matchingCast.name : activeGame.characterName,
+      characterRole: matchingCast ? matchingCast.role : activeGame.characterRole,
+      portraitUrl: matchingCast?.bustUrl || activeGame.portraitUrl,
+      log: [
+        ...activeGame.log,
+        {
+          id: `move-${Date.now()}`,
+          role: 'narrator',
+          speaker: loc.name,
+          paragraphs: [`你来到了「${loc.name}」。${loc.description || ''}`],
+          turn: activeGame.turn,
+          locationName: loc.name,
+          timestamp: Date.now(),
+        },
+      ],
     });
-    notify(`已切换场景：${loc.name}`);
+  };
+
+  const handleSelectCast = (castId: string) => {
+    if (!activeGame) return;
+    const c = activeGame.cast.find((m) => m.id === castId);
+    if (!c) return;
+    setActiveGame({
+      ...activeGame,
+      activeCastId: c.id,
+      characterName: c.name,
+      characterRole: c.role,
+      portraitUrl: c.bustUrl || activeGame.portraitUrl,
+    });
+    notify(`已切换到角色：${c.name}`);
   };
 
   const handleTriggerPixverse = async () => {
@@ -190,93 +252,55 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSaveApiConfig = (next: ApiConfig) => {
-    setApiConfig(next);
-    saveApiConfig(next);
-    notify('API 设置已保存');
-  };
-
   return (
-    <div className="app-shell" data-theme={currentTheme}>
-      <header className="topbar">
-        <div className="topbar-inner">
-          <button
-            type="button"
-            className="brand"
-            onClick={() => setActiveGame(null)}
-            title="返回导入工作台"
-          >
-            <div className="brand-mark">
-              <Sparkles size={17} />
-            </div>
-            <div>
-              <div className="brand-title serif">Card2Game</div>
-              <div className="brand-sub">角色卡 &amp; 文游指令一键变网页游戏</div>
-            </div>
-          </button>
+    <>
+      {view === 'creator' && (
+        <CreatorView
+          shellMode={shellMode}
+          hudTheme={hudTheme}
+          onShellModeChange={setShellMode}
+          onHudThemeChange={setHudTheme}
+          onCompileRaw={handleCompileRaw}
+          onCompilePrompt={handleCompilePrompt}
+          onOpenLibrary={() => setView('library')}
+          onOpenApi={() => setApiOpen(true)}
+          isLiveApi={isLiveApi}
+          compiling={compiling}
+          onNotify={notify}
+        />
+      )}
 
-          <div className="topbar-actions">
-            {activeGame && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setActiveGame(null)}
-              >
-                <ArrowLeft size={14} />
-                <span>返回工作台</span>
-              </button>
-            )}
+      {view === 'library' && (
+        <LibraryView
+          games={allLibraryGames}
+          loading={loadingLibrary}
+          isLiveApi={isLiveApi}
+          onPlay={handlePlayGame}
+          onExportHtml={handleExportHtml}
+          onCopyLink={(g) => void handleCopyShareLink(g)}
+          onEdit={handleEditFromLibrary}
+          onBackToCreator={() => setView('creator')}
+          onOpenApi={() => setApiOpen(true)}
+        />
+      )}
 
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => setApiOpen(true)}
-            >
-              <span className={`status-dot ${isLiveApi ? 'live' : ''}`} />
-              <span>{apiBadgeLabel}</span>
-              <Settings size={13} />
-            </button>
-
-            <a
-              className="btn btn-sm btn-ghost"
-              href="https://github.com/luaproxy1993/card2game"
-              target="_blank"
-              rel="noreferrer"
-              style={{ textDecoration: 'none' }}
-              title="开源仓库"
-            >
-              <Github size={15} />
-              <span className="hide-xs">GitHub</span>
-            </a>
-          </div>
-        </div>
-      </header>
-
-      {activeGame ? (
-        <GameStage
+      {view === 'play' && activeGame && (
+        <PlayView
           game={activeGame}
           busy={turnBusy}
           pixverseBusy={pixverseBusy}
+          recentDeltas={recentDeltas}
           deltaToasts={deltaToasts}
+          onBack={() => setView('library')}
           onAction={handleAction}
           onSwitchLocation={handleSwitchLocation}
+          onSelectCast={handleSelectCast}
+          onChangeTheme={(t) => setActiveGame({ ...activeGame, hudTheme: t })}
           onTriggerPixverse={handleTriggerPixverse}
           onOpenEditor={() => setEditorOpen(true)}
           onOpenSaves={() => setSavesOpen(true)}
           onOpenShare={() => setShareOpen(true)}
           onOpenApi={() => setApiOpen(true)}
-        />
-      ) : (
-        <ImportStudio
-          shellMode={studioMode}
-          theme={studioTheme}
-          onShellModeChange={setStudioMode}
-          onThemeChange={setStudioTheme}
-          onCompileRaw={handleCompileRaw}
-          onCompilePrompt={handleCompilePrompt}
-          onPlayDemo={handlePlayDemo}
-          compiling={compiling}
-          onNotify={notify}
         />
       )}
 
@@ -285,7 +309,10 @@ export const App: React.FC = () => {
           <EditorDrawer
             open={editorOpen}
             game={activeGame}
-            onChange={setActiveGame}
+            onChange={(next) => {
+              setActiveGame(next);
+              setUserGames(upsertUserGame(next));
+            }}
             onClose={() => setEditorOpen(false)}
             onNotify={notify}
           />
@@ -311,7 +338,8 @@ export const App: React.FC = () => {
             }}
             onImportJson={(pkg) => {
               setActiveGame(pkg);
-              notify(`已导入游戏存档：《${pkg.title}》`);
+              setView('play');
+              notify(`已导入存档：《${pkg.title}》`);
             }}
             onClose={() => setSavesOpen(false)}
             onNotify={notify}
@@ -328,17 +356,20 @@ export const App: React.FC = () => {
       <ApiSettingsModal
         open={apiOpen}
         config={apiConfig}
-        onSave={handleSaveApiConfig}
+        onSave={(next) => {
+          setApiConfig(next);
+          saveApiConfig(next);
+          notify('API 设置已保存');
+        }}
         onClose={() => setApiOpen(false)}
       />
 
       {toastMsg && (
-        <div className="global-toast" role="status">
-          <BookOpen size={14} style={{ verticalAlign: -2, marginRight: 6 }} />
+        <div className="c2g-toast" role="status">
           {toastMsg}
         </div>
       )}
-    </div>
+    </>
   );
 };
 
