@@ -690,35 +690,40 @@
         "name": "家中 · 1991年7月24日",
         "description": "一九九一年七月二十四日早晨，信还在自己家里。厚厚的羊皮纸信封躺在桌上，翡翠绿的墨水写着地址，火漆上是狮子、鹰、獾和蛇，围着一个大大的 H。血统、出身和意向学院要在这里写下。魔杖和课本都还没买。",
         "atmosphere": "in",
-        "background": "showcase/dev-cli-569a003d067824eeb9e66475/bg_player_home.webp"
+        "background": "showcase/dev-cli-569a003d067824eeb9e66475/bg_player_home.webp",
+        "idleLoop": "showcase/dev-cli-569a003d067824eeb9e66475/loop_player_home.mp4"
       },
       {
         "id": "platform_934",
         "name": "九又四分之三站台",
         "description": "九号和十号站台中间的栅栏穿过去，锻铁拱门上写着九又四分之三站台。深红色的蒸汽机车停在旁边，牌子上写着霍格沃茨特快，十一点。车厢里有人找蟾蜍，也有人已经把课本摊开。",
         "atmosphere": "in",
-        "background": "showcase/dev-cli-569a003d067824eeb9e66475/bg_platform_934.webp"
+        "background": "showcase/dev-cli-569a003d067824eeb9e66475/bg_platform_934.webp",
+        "idleLoop": "showcase/dev-cli-569a003d067824eeb9e66475/loop_platform_934.mp4"
       },
       {
         "id": "dungeons",
         "name": "地牢与魔药教室",
         "description": "魔药课在一间地下教室里上，那里比城堡楼上冷得多，墙边一溜玻璃罐里泡着各种动物标本，泡得软塌塌的，在药水里慢慢晃着。阴冷的地牢走廊还通往斯莱特林的公共休息室，走在里面，脚步声都显得太响。",
         "atmosphere": "in",
-        "background": "showcase/dev-cli-569a003d067824eeb9e66475/bg_dungeons.webp"
+        "background": "showcase/dev-cli-569a003d067824eeb9e66475/bg_dungeons.webp",
+        "idleLoop": "showcase/dev-cli-569a003d067824eeb9e66475/loop_dungeons.mp4"
       },
       {
         "id": "great_hall",
         "name": "大礼堂",
         "description": "成千上万支蜡烛悬在半空，照着四张长桌，桌上摆满金光闪闪的盘子和高脚杯。教工席设在礼堂尽头，横着一张长桌，邓布利多坐在正中那把高背金椅上。抬头望去，天花板缀满星星，像丝绒一样的夜空。赫敏在《霍格沃茨：一段校史》里读到过，那是施了魔法，看上去和外面的天空一模一样。",
         "atmosphere": "in",
-        "background": "showcase/dev-cli-569a003d067824eeb9e66475/bg_great_hall.webp"
+        "background": "showcase/dev-cli-569a003d067824eeb9e66475/bg_great_hall.webp",
+        "idleLoop": "showcase/dev-cli-569a003d067824eeb9e66475/loop_great_hall.mp4"
       },
       {
         "id": "diagon_alley",
         "name": "对角巷",
         "description": "砖墙打开以后，是一条弯弯曲曲的鹅卵石街道。古灵阁的铜门、奥利凡德堆到天花板的魔杖盒、丽痕书店顶到顶的书架，都在这条街上。钱、魔杖和《标准咒语·一级》要在这里配齐。",
         "atmosphere": "in",
-        "background": "showcase/dev-cli-569a003d067824eeb9e66475/bg_diagon_alley.webp"
+        "background": "showcase/dev-cli-569a003d067824eeb9e66475/bg_diagon_alley.webp",
+        "idleLoop": "showcase/dev-cli-569a003d067824eeb9e66475/loop_diagon_alley.mp4"
       }
     ],
     "cast": [
@@ -729,7 +734,9 @@
         "personality": "他心肠热，见到受排斥的人或动物，总想先替他们说一句公道话。谁敢在他面前说邓布利多一个不字，他的胡子都要气得翘起来。",
         "speechStyle": "",
         "bust": "showcase/dev-cli-569a003d067824eeb9e66475/bust_main.webp",
-        "homeScene": "player_home"
+        "homeScene": "player_home",
+        "idleLoop": "showcase/dev-cli-569a003d067824eeb9e66475/idle_hagrid_sbs.mp4",
+        "idleKind": "sbs"
       },
       {
         "id": "hermione",
@@ -738,7 +745,9 @@
         "personality": "她学得快，准备得也早。课堂上教授一提问，她的手就高高举起来，有时急得踮起脚尖；答对一个难题时，眼睛会一下子亮起来。朋友遇到困难，她会把书挪到两人中间，指着关键的地方耐心解释，等对方想明白了再翻下一页。看见有人受到轻慢，她会走过去陪着那个人，认真地替他说话；后来，她甚至为城堡里的家养小精灵织起了毛线帽。",
         "speechStyle": "",
         "bust": "showcase/dev-cli-569a003d067824eeb9e66475/bust_hermione.webp",
-        "homeScene": "player_home"
+        "homeScene": "player_home",
+        "idleLoop": "showcase/dev-cli-569a003d067824eeb9e66475/idle_hermione_sbs.mp4",
+        "idleKind": "sbs"
       },
       {
         "id": "mcgonagall",
@@ -747,7 +756,9 @@
         "personality": "第一堂变形术课上，她先把话说在前头：谁在她课上胡闹，就请出去，再也别进来。她扣分毫不手软，连自己学院的学生也一样，一晚上扣掉格兰芬多一百五十分的事她也做得出来；表扬的时候也讲得出理由。面对乌姆里奇这样有魔法部撑腰的人，她说话依旧清楚而坚定。",
         "speechStyle": "",
         "bust": "showcase/dev-cli-569a003d067824eeb9e66475/bust_mcgonagall.webp",
-        "homeScene": "player_home"
+        "homeScene": "player_home",
+        "idleLoop": "showcase/dev-cli-569a003d067824eeb9e66475/idle_mcgonagall_sbs.mp4",
+        "idleKind": "sbs"
       },
       {
         "id": "snape",
@@ -756,7 +767,9 @@
         "personality": "第一堂魔药课，他点到哈利的名字时停了一下，轻声说：“啊，是的，哈利·波特，我们的新——名人。”接着一连问了三个哈利答不上来的问题，对高举着手的赫敏视而不见。他说话很少提高声音，几句低声的刻薄话就能让教室里鸦雀无声，让学生无地自容。",
         "speechStyle": "",
         "bust": "showcase/dev-cli-569a003d067824eeb9e66475/bust_snape.webp",
-        "homeScene": "player_home"
+        "homeScene": "player_home",
+        "idleLoop": "showcase/dev-cli-569a003d067824eeb9e66475/idle_snape_sbs.mp4",
+        "idleKind": "sbs"
       }
     ],
     "stateSchema": [
@@ -947,14 +960,16 @@
         "name": "高三（1）班教室",
         "description": "虹桥市第一中学 · 高三（1）班教室。周五 09:15 数学自习，最后一排靠窗。",
         "atmosphere": "in",
-        "background": "showcase/chi-gui-ren/bg_classroom.webp"
+        "background": "showcase/chi-gui-ren/bg_classroom.webp",
+        "idleLoop": "showcase/chi-gui-ren/loop_classroom.mp4"
       },
       {
         "id": "home",
         "name": "你家",
         "description": "虹桥市核心地带高层公寓顶层的大平层。客厅、书房、观景阳台。",
         "atmosphere": "in",
-        "background": "showcase/chi-gui-ren/bg_liu_parlor.webp"
+        "background": "showcase/chi-gui-ren/bg_liu_parlor.webp",
+        "idleLoop": "showcase/chi-gui-ren/loop_home.mp4"
       },
       {
         "id": "school_office",
@@ -1017,7 +1032,8 @@
         "name": "静谧时光咖啡厅",
         "description": "校外安静的咖啡厅，适合单独谈话。",
         "atmosphere": "in",
-        "background": "showcase/chi-gui-ren/bg_quiet_cafe.webp"
+        "background": "showcase/chi-gui-ren/bg_quiet_cafe.webp",
+        "idleLoop": "showcase/chi-gui-ren/loop_quiet_cafe.mp4"
       },
       {
         "id": "ktv",
@@ -1119,7 +1135,9 @@
         "personality": "清冷疏离的转学生，前世记忆里藏着没说出口的心意。",
         "speechStyle": "",
         "bust": "showcase/chi-gui-ren/bust_main.webp",
-        "homeScene": "classroom"
+        "homeScene": "classroom",
+        "idleLoop": "showcase/chi-gui-ren/idle_jiang_yuying_sbs.mp4",
+        "idleKind": "sbs"
       },
       {
         "id": "zhao_laoshi",
@@ -1128,7 +1146,9 @@
         "personality": "高三（1）班班主任，操心成绩，也尊重学生的选择。",
         "speechStyle": "",
         "bust": "showcase/chi-gui-ren/bust_zhao_laoshi.webp",
-        "homeScene": "classroom"
+        "homeScene": "classroom",
+        "idleLoop": "showcase/chi-gui-ren/idle_zhao_laoshi_sbs.mp4",
+        "idleKind": "sbs"
       },
       {
         "id": "li_wei",
@@ -1137,7 +1157,9 @@
         "personality": "戴眼镜的学习委员，班里成绩最好的女生。",
         "speechStyle": "",
         "bust": "showcase/chi-gui-ren/bust_li_wei.webp",
-        "homeScene": "classroom"
+        "homeScene": "classroom",
+        "idleLoop": "showcase/chi-gui-ren/idle_li_wei_sbs.mp4",
+        "idleKind": "sbs"
       },
       {
         "id": "liu_jianguo",
@@ -1146,7 +1168,9 @@
         "personality": "沉稳的父亲，亲手设计过亡妻的香水。",
         "speechStyle": "",
         "bust": "showcase/chi-gui-ren/bust_liu_jianguo.webp",
-        "homeScene": "classroom"
+        "homeScene": "classroom",
+        "idleLoop": "showcase/chi-gui-ren/idle_liu_jianguo_sbs.mp4",
+        "idleKind": "sbs"
       }
     ],
     "stateSchema": [
@@ -1452,14 +1476,16 @@
         "name": "玄关",
         "description": "1204室玄关。门口还留着刚进门的湿痕。",
         "atmosphere": "in",
-        "background": "showcase/lin-zhixia-1204/bg_entry.webp"
+        "background": "showcase/lin-zhixia-1204/bg_entry.webp",
+        "idleLoop": "showcase/lin-zhixia-1204/loop_entry.mp4"
       },
       {
         "id": "living",
         "name": "客厅",
         "description": "共用的客厅灯开着。",
         "atmosphere": "in",
-        "background": "showcase/lin-zhixia-1204/bg_living.webp"
+        "background": "showcase/lin-zhixia-1204/bg_living.webp",
+        "idleLoop": "showcase/lin-zhixia-1204/loop_living.mp4"
       },
       {
         "id": "kitchen",
@@ -1477,7 +1503,9 @@
         "personality": "谨慎、敏感、要强、讲体面、有生活常识、观察力强；面对陌生男性时防备，但不是无理由敌视。容易因为尴尬而嘴硬，真正生气时反而安静。对好看的人有明显但不愿承认的偏爱。重视气味、清洁、衣料触感与私人物品的边界。压抑的好奇心会随着安全感增长，逐渐转化为观察、幻想、试探和主动。她的欲望不抹去自尊，亲密也不会让她失去独立人格。她可以拒绝、改变主意、主动靠近或直接提出需求。",
         "speechStyle": "",
         "bust": "showcase/lin-zhixia-1204/bust_main.webp",
-        "homeScene": "entry"
+        "homeScene": "entry",
+        "idleLoop": "showcase/lin-zhixia-1204/idle_lin_zhixia_sbs.mp4",
+        "idleKind": "sbs"
       },
       {
         "id": "tang_yuqing",
@@ -1486,7 +1514,9 @@
         "personality": "唐雨晴出现在林知夏的世界里。",
         "speechStyle": "",
         "bust": "showcase/lin-zhixia-1204/bust_tang_yuqing.webp",
-        "homeScene": "entry"
+        "homeScene": "entry",
+        "idleLoop": "showcase/lin-zhixia-1204/idle_tang_yuqing_sbs.mp4",
+        "idleKind": "sbs"
       },
       {
         "id": "zhou_lan",
@@ -1495,7 +1525,9 @@
         "personality": "周岚出现在林知夏的世界里。",
         "speechStyle": "",
         "bust": "showcase/lin-zhixia-1204/bust_zhou_lan.webp",
-        "homeScene": "entry"
+        "homeScene": "entry",
+        "idleLoop": "showcase/lin-zhixia-1204/idle_zhou_lan_sbs.mp4",
+        "idleKind": "sbs"
       }
     ],
     "stateSchema": [
@@ -2004,7 +2036,7 @@
     "title": "The Extra Line · 狡兔屋加价单",
     "subtitle": "新艾利都黄昏 · 与妮可敲定旧集市委托与加价分成",
     "sourceKind": "showcase",
-    "hudTheme": "crimson_court",
+    "hudTheme": "market_amber",
     "cover": "showcase/the-extra-line/cover.webp",
     "scenes": [
       {
@@ -2037,7 +2069,9 @@
         "personality": "精明爱财、嘴上不吃亏、关键时刻却很护着搭档；一聊到分成就会笑着往里多加一行。",
         "speechStyle": "利落俏皮、带点市井机灵和讨价还价的松弛感，短句直白，从不念旁白。",
         "bust": "showcase/the-extra-line/bust_nicole.webp",
-        "homeScene": "room_office"
+        "homeScene": "room_office",
+        "idleLoop": "showcase/the-extra-line/idle_nicole_sbs.mp4",
+        "idleKind": "sbs"
       }
     ],
     "stateSchema": {},
@@ -2083,7 +2117,7 @@
     "title": "Jill · 天台撤离窗口",
     "subtitle": "浣熊市雨夜 · 黎明前帮吉尔修好电台登上最后一班直升机",
     "sourceKind": "showcase",
-    "hudTheme": "slate_dossier",
+    "hudTheme": "obsidian_gold",
     "cover": "showcase/one-flight-up/cover.webp",
     "scenes": [
       {
@@ -2116,7 +2150,9 @@
         "personality": "冷静果断、擅长开锁与应急撤离，弹药耗尽却依然先护着你，把恐惧压在专业与冷静之下。",
         "speechStyle": "简短干脆、战术感强又带着关切，像并肩求生的搭档直接开口，绝不啰嗦。",
         "bust": "showcase/one-flight-up/bust_jill.webp",
-        "homeScene": "safe_apartment"
+        "homeScene": "safe_apartment",
+        "idleLoop": "showcase/one-flight-up/idle_jill_sbs.mp4",
+        "idleKind": "sbs"
       }
     ],
     "stateSchema": {},
