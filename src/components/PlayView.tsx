@@ -1,6 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Film, Save, Settings, Share2, Sliders, X } from 'lucide-react';
 import { buildThemeStyle, FEATURED_THEMES, HUD_THEMES } from '../lib/themes';
+import {
+  createPackedAlpha,
+  frameBustElements,
+  measureSbsBust,
+  measureStillBust,
+  type BustBounds,
+} from '../lib/sbsAlpha';
 import type { GamePackage, HudThemeId, StatDeltaToast } from '../types';
 
 interface Props {
@@ -44,6 +51,11 @@ export const PlayView: React.FC<Props> = ({
   const [sheet, setSheet] = useState<SheetKind>(null);
   const [inputText, setInputText] = useState('');
   const logRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLElement | null>(null);
+  const bustRef = useRef<HTMLImageElement | null>(null);
+  const sbsCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sbsVideoRef = useRef<HTMLVideoElement | null>(null);
+  const [sbsReady, setSbsReady] = useState(false);
 
   useEffect(() => {
     if (logRef.current) {
@@ -57,6 +69,69 @@ export const PlayView: React.FC<Props> = ({
   const activeCast =
     game.cast.find((c) => c.id === game.activeCastId) || game.cast[0];
   const bustUrl = activeCast?.bustUrl || game.portraitUrl;
+  const sceneLoopUrl = currentLoc?.idleLoopUrl || '';
+  const sbsUrl = !game.pixverseVideoUrl && activeCast?.idleLoopUrl ? activeCast.idleLoopUrl : '';
+
+
+  useEffect(() => {
+    setSbsReady(false);
+  }, [sbsUrl, activeCast?.id]);
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    let bounds: BustBounds | null = null;
+    let measuredSbs = false;
+    const apply = () => {
+      frameBustElements(stage, [bustRef.current, sbsCanvasRef.current], bounds);
+    };
+    const measureStill = () => {
+      const img = bustRef.current;
+      if (!img || measuredSbs) return;
+      const next = measureStillBust(img);
+      if (next) {
+        bounds = next;
+        apply();
+      }
+    };
+    const img = bustRef.current;
+    if (img) {
+      if (img.complete) measureStill();
+      else img.addEventListener('load', measureStill);
+    }
+
+    let raf = 0;
+    let renderer: ReturnType<typeof createPackedAlpha> = null;
+    const video = sbsVideoRef.current;
+    const canvas = sbsCanvasRef.current;
+    if (sbsUrl && video && canvas) {
+      renderer = createPackedAlpha(canvas);
+      video.play().catch(() => {});
+      const tick = () => {
+        if (renderer && video.readyState >= 2 && renderer.draw(video)) {
+          if (!measuredSbs) {
+            const next = measureSbsBust(video);
+            if (next) bounds = next;
+            measuredSbs = true;
+            setSbsReady(true);
+            apply();
+          }
+        }
+        raf = requestAnimationFrame(tick);
+      };
+      raf = requestAnimationFrame(tick);
+    }
+
+    const ro = new ResizeObserver(() => apply());
+    ro.observe(stage);
+    apply();
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      if (img) img.removeEventListener('load', measureStill);
+      ro.disconnect();
+      renderer?.dispose();
+    };
+  }, [sbsUrl, bustUrl, game.id, activeCast?.id]);
 
   const themeVars = buildThemeStyle(game.hudTheme);
 
@@ -121,8 +196,20 @@ export const PlayView: React.FC<Props> = ({
         </header>
 
         {/* Full-bleed atmospheric scene + real character cutout bust */}
-        <section className="play-stage">
+        <section className="play-stage" ref={stageRef}>
           {bgUrl && <img className="play-bg-media" src={bgUrl} alt={currentLoc?.name || ''} />}
+          {sceneLoopUrl && (
+            <video
+              key={sceneLoopUrl}
+              className="play-bg-media play-bg-video"
+              src={sceneLoopUrl}
+              poster={bgUrl || undefined}
+              autoPlay
+              loop
+              muted
+              playsInline
+            />
+          )}
 
           {game.pixverseVideoUrl ? (
             <video
@@ -134,7 +221,37 @@ export const PlayView: React.FC<Props> = ({
               playsInline
             />
           ) : (
-            bustUrl && <img className="play-bust" src={bustUrl} alt={game.characterName} />
+            <>
+              {bustUrl && (
+                <img
+                  ref={bustRef}
+                  className="play-bust bust-transparent"
+                  src={bustUrl}
+                  alt={game.characterName}
+                  style={sbsReady ? { visibility: 'hidden' } : undefined}
+                />
+              )}
+              {sbsUrl && (
+                <>
+                  <video
+                    key={sbsUrl}
+                    ref={sbsVideoRef}
+                    className="play-sbs-src"
+                    src={sbsUrl}
+                    autoPlay
+                    loop
+                    muted
+                    playsInline
+                    preload="auto"
+                  />
+                  <canvas
+                    ref={sbsCanvasRef}
+                    className="play-bust bust-transparent play-sbs-canvas"
+                    style={sbsReady ? undefined : { visibility: 'hidden' }}
+                  />
+                </>
+              )}
+            </>
           )}
 
           <div className="play-stage-scrim" />

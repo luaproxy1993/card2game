@@ -15,6 +15,7 @@ interface RawCatalogScene {
   description: string;
   atmosphere: string;
   background: string;
+  idleLoop?: string;
 }
 
 interface RawCatalogCast {
@@ -25,6 +26,8 @@ interface RawCatalogCast {
   speechStyle: string;
   bust: string;
   homeScene: string;
+  idleLoop?: string;
+  idleKind?: 'sbs' | 'alpha';
 }
 
 interface RawCatalogAction {
@@ -90,6 +93,7 @@ function convertCatalogItem(raw: RawCatalogGame): GamePackage {
     description: s.description || '',
     atmosphere: s.atmosphere || '',
     backdropUrl: assetPath(s.background),
+    idleLoopUrl: s.idleLoop ? assetPath(s.idleLoop) : undefined,
   }));
 
   const cast: CastMember[] = (raw.cast || []).map((c) => ({
@@ -100,6 +104,8 @@ function convertCatalogItem(raw: RawCatalogGame): GamePackage {
     speechStyle: c.speechStyle || '',
     bustUrl: assetPath(c.bust),
     homeScene: c.homeScene || locations[0]?.id || '',
+    idleLoopUrl: c.idleLoop ? assetPath(c.idleLoop) : undefined,
+    idleKind: c.idleLoop ? (c.idleKind || 'sbs') : undefined,
   }));
 
   const mainChar = cast[0] || {

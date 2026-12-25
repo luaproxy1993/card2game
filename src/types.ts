@@ -32,6 +32,9 @@ export interface CastMember {
   speechStyle?: string;
   bustUrl: string;
   homeScene?: string;
+  /** Packed RGB+alpha side-by-side idle loop (hub-v0.9.1 SBS). */
+  idleLoopUrl?: string;
+  idleKind?: 'sbs' | 'alpha';
 }
 
 export interface LocationDef {
@@ -40,6 +43,8 @@ export interface LocationDef {
   description: string;
   atmosphere: string;
   backdropUrl?: string;
+  /** Scene idle loop video, played over the still backdrop. */
+  idleLoopUrl?: string;
 }
 
 export interface InventoryItem {

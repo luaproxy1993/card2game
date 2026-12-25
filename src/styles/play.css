@@ -473,3 +473,40 @@
     font-size: 11.5px;
   }
 }
+
+
+/* hub-v0.9.1 transparent bust framing + SBS packed-alpha idle loops */
+.play-bust.bust-transparent {
+  inset: auto 0 0 0;
+  height: 94%;
+  width: 100%;
+  object-fit: contain;
+  object-position: center bottom;
+  transform-origin: center bottom;
+}
+
+.play-bust.bust-framed {
+  inset: auto;
+  right: auto;
+  bottom: auto;
+  max-width: none;
+  max-height: none;
+  object-fit: fill;
+  transform-origin: center bottom;
+}
+
+.play-sbs-src {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.play-sbs-canvas {
+  z-index: 3;
+}
+
+.play-bg-video {
+  z-index: 1;
+}
