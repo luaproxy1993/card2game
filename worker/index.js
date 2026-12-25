@@ -95,6 +95,21 @@ export default {
       return jsonResponse({ error: 'Origin not allowed' }, 403, origin);
     }
 
+    // --- Health check ---
+    if ((url.pathname === '/' || url.pathname === '/api/health') && request.method === 'GET') {
+      return jsonResponse(
+        {
+          ok: true,
+          service: 'card2game-sponsor-proxy',
+          kv: Boolean(env.GAMES_KV),
+          deepseek: Boolean(env.DEEPSEEK_API_KEY),
+          pixverse: Boolean(env.PIXVERSE_API_KEY),
+        },
+        200,
+        origin
+      );
+    }
+
     // --- Short-link Game Store: POST /api/games ---
     if (url.pathname === '/api/games' && request.method === 'POST') {
       if (!env.GAMES_KV) {

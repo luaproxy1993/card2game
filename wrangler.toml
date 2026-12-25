@@ -1,0 +1,14 @@
+# Cloudflare Pages project "card2game" (https://card2game.pages.dev)
+# Pages Functions live in functions/api/[[path]].js
+name = "card2game"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-01-01"
+
+# Short-link KV shared with the earlier Worker deployment
+[[kv_namespaces]]
+binding = "GAMES_KV"
+id = "8494912ff34e4b7fb501c90c43808bf3"
+
+# Secrets (never commit values):
+#   printf '%s' "$DEEPSEEK_API_KEY" | npx wrangler pages secret put DEEPSEEK_API_KEY --project-name card2game
+#   printf '%s' "$PIXVERSE_API_KEY" | npx wrangler pages secret put PIXVERSE_API_KEY --project-name card2game

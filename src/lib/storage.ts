@@ -4,10 +4,15 @@ const SAVES_KEY = 'card2game_saves_v2';
 const USER_GAMES_KEY = 'card2game_user_games_v2';
 const API_CONFIG_KEY = 'card2game_api_config_v1';
 
-export function getDefaultApiConfig(): ApiConfig {
-  const envProxy =
+function readEnvProxyUrl(): string {
+  return (
     (import.meta as unknown as { env?: Record<string, string | undefined> }).env
-      ?.VITE_SPONSOR_PROXY_URL || '';
+      ?.VITE_SPONSOR_PROXY_URL || ''
+  ).trim();
+}
+
+export function getDefaultApiConfig(): ApiConfig {
+  const envProxy = readEnvProxyUrl();
   return {
     mode: envProxy ? 'sponsor' : 'offline',
     sponsorProxyUrl: envProxy,
@@ -19,17 +24,52 @@ export function getDefaultApiConfig(): ApiConfig {
 
 export function loadApiConfig(): ApiConfig {
   const defaults = getDefaultApiConfig();
+  const envProxy = defaults.sponsorProxyUrl;
   try {
     const raw = localStorage.getItem(API_CONFIG_KEY);
     if (!raw) return defaults;
-    return { ...defaults, ...(JSON.parse(raw) as Partial<ApiConfig>) };
+    const saved = JSON.parse(raw) as Partial<ApiConfig>;
+    const merged: ApiConfig = { ...defaults, ...saved };
+    if (!envProxy) return merged;
+
+    // Visitors who saved their own key keep it.
+    const hasOwnKey = merged.mode === 'byok' && Boolean((merged.apiKey || '').trim());
+    if (hasOwnKey) return merged;
+
+    // Older builds defaulted to offline with an empty proxy address (no proxy was deployed yet).
+    // Upgrade those saved defaults to 作者请客, unless the visitor explicitly picked offline
+    // after the proxy was available (recorded by saveApiConfig).
+    const savedProxy = (saved.sponsorProxyUrl || '').trim();
+    const legacyOfflineDefault =
+      (saved.mode === 'offline' || saved.mode === undefined) &&
+      !savedProxy &&
+      !(saved as { offlineChosen?: boolean }).offlineChosen;
+    const sponsorWithoutProxy = saved.mode === 'sponsor' && !savedProxy;
+    const byokWithoutKey = saved.mode === 'byok' && !savedProxy;
+
+    if (legacyOfflineDefault || sponsorWithoutProxy || byokWithoutKey) {
+      const upgraded: ApiConfig = {
+        ...merged,
+        mode: 'sponsor',
+        sponsorProxyUrl: envProxy,
+      };
+      try {
+        localStorage.setItem(API_CONFIG_KEY, JSON.stringify(upgraded));
+      } catch {
+        // ignore quota errors
+      }
+      return upgraded;
+    }
+    return merged;
   } catch {
     return defaults;
   }
 }
 
 export function saveApiConfig(config: ApiConfig): void {
-  localStorage.setItem(API_CONFIG_KEY, JSON.stringify(config));
+  // Remember an explicit 离线示范模式 choice so the auto-upgrade above does not override it later.
+  const record = { ...config, offlineChosen: config.mode === 'offline' };
+  localStorage.setItem(API_CONFIG_KEY, JSON.stringify(record));
 }
 
 export function loadUserGames(): GamePackage[] {

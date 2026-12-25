@@ -169,11 +169,16 @@ export async function runGameTurn(
   actionText: string,
   apiConfig: ApiConfig
 ): Promise<TurnResult> {
-  if (
-    apiConfig.mode === 'offline' ||
-    (apiConfig.mode === 'sponsor' && !apiConfig.sponsorProxyUrl.trim()) ||
-    (apiConfig.mode === 'byok' && !apiConfig.apiKey.trim())
-  ) {
+  if (apiConfig.mode === 'sponsor' && !apiConfig.sponsorProxyUrl.trim()) {
+    return {
+      nextGame: game,
+      deltas: [],
+      usedAi: false,
+      notice: '「作者请客」还没有配置代理地址，本回合未推进。请在「API 设置」填入代理地址，或改用自己的 Key。',
+    };
+  }
+
+  if (apiConfig.mode === 'offline' || (apiConfig.mode === 'byok' && !apiConfig.apiKey.trim())) {
     return runOfflineTurn(game, actionText);
   }
 
@@ -293,10 +298,20 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
 
     return { nextGame, deltas, usedAi: true };
   } catch (err) {
+    const reason = err instanceof Error ? err.message : '请求失败';
+    if (apiConfig.mode === 'sponsor') {
+      // Do not silently swap in the canned offline script: keep the turn unchanged and say so.
+      return {
+        nextGame: game,
+        deltas: [],
+        usedAi: false,
+        notice: `「作者请客」实时 AI 请求失败（${reason}）。本回合未推进，显示的不是 AI 回复，请稍后重试。`,
+      };
+    }
     const fallback = runOfflineTurn(game, actionText);
     return {
       ...fallback,
-      notice: `实时 AI 暂时不可用（${err instanceof Error ? err.message : '请求失败'}），已由本地引擎接管本回合。`,
+      notice: `实时 AI 暂时不可用（${reason}），已由本地引擎接管本回合（非 AI 回复）。`,
     };
   }
 }
