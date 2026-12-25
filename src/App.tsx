@@ -244,10 +244,25 @@ export const App: React.FC = () => {
     if (!activeGame) return;
     const loc = activeGame.locations.find((l) => l.id === locId);
     if (!loc) return;
+    const sceneCast =
+      activeGame.cast.find((c) => c.homeScene === loc.id) ||
+      activeGame.cast.find((c) => c.id === activeGame.activeCastId) ||
+      activeGame.cast[0];
+    const otherLoc = activeGame.locations.find((l) => l.id !== loc.id);
+    const sceneChoices = [
+      ...(sceneCast ? [{ id: `sc-talk-${Date.now()}`, label: `和${sceneCast.name}聊聊眼下的情况`, intent: 'talk' }] : []),
+      { id: `sc-look-${Date.now()}`, label: `仔细观察「${loc.name}」周围`, intent: 'inspect' },
+      ...(otherLoc ? [{ id: `sc-go-${Date.now()}`, label: `前往${otherLoc.name}`, intent: 'travel' }] : []),
+    ];
     setActiveGame({
       ...activeGame,
       currentLocationId: loc.id,
       backdropUrl: loc.backdropUrl || activeGame.backdropUrl,
+      activeCastId: sceneCast?.id || activeGame.activeCastId,
+      characterName: sceneCast?.name || activeGame.characterName,
+      characterRole: sceneCast?.role || activeGame.characterRole,
+      portraitUrl: sceneCast?.bustUrl || activeGame.portraitUrl,
+      choices: sceneChoices,
       log: [
         ...activeGame.log,
         {
