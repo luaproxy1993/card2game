@@ -1,0 +1,9 @@
+name = "card2game-sponsor-proxy"
+main = "index.js"
+compatibility_date = "2026-01-01"
+
+# Optional: bind a KV namespace named RATE_LIMIT_KV for strict global per-IP daily rate limiting.
+# If omitted, the worker automatically falls back to Cloudflare's built-in Cache API.
+# [[kv_namespaces]]
+# binding = "RATE_LIMIT_KV"
+# id = "replace-with-your-kv-namespace-id"
