@@ -1,4 +1,5 @@
 import { callChatCompletion, NATURAL_SPOKEN_CHINESE_RULE } from './compiler';
+import { inspectSponsorResponse, sponsorHeaders } from './usageLedger';
 import type { ApiConfig, ChoiceOption, GamePackage, InventoryItem, StatDeltaToast } from '../types';
 
 export interface TurnResult {
@@ -331,13 +332,14 @@ export async function requestPixverseVisual(
   const endpoint = proxy.replace(/\/+$/, '') + '/api/pixverse';
   const resp = await fetch(endpoint, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: sponsorHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       prompt: `Atmospheric editorial scene: ${game.characterName} in ${loc.name}, ${loc.atmosphere}. Subtle gentle breathing, natural lighting.`,
       aspect_ratio: '16:9',
       duration: 5,
     }),
   });
+  await inspectSponsorResponse(resp);
   if (!resp.ok) {
     const errText = await resp.text().catch(() => '');
     throw new Error(`PixVerse 代理返回 ${resp.status}${errText ? '：' + errText.slice(0, 120) : ''}`);

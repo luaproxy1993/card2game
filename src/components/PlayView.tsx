@@ -3,10 +3,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Compass,
+  Download,
   Film,
   HeartPulse,
   Menu,
   Play,
+  RotateCcw,
   Save,
   Settings,
   Share2,
@@ -40,6 +42,8 @@ interface Props {
   onOpenEditor: () => void;
   onOpenStudio: () => void;
   onOpenSaves: () => void;
+  onExportLightSave?: () => void;
+  onResetProgress?: () => void;
   onOpenShare: () => void;
   onOpenApi: () => void;
 }
@@ -61,6 +65,8 @@ export const PlayView: React.FC<Props> = ({
   onOpenEditor,
   onOpenStudio,
   onOpenSaves,
+  onExportLightSave,
+  onResetProgress,
   onOpenShare,
   onOpenApi,
 }) => {
@@ -740,6 +746,46 @@ export const PlayView: React.FC<Props> = ({
                       </span>
                       <ChevronRight size={18} className="play-row-arrow" />
                     </button>
+
+                    {onExportLightSave && (
+                      <button
+                        type="button"
+                        className="play-row"
+                        onClick={() => {
+                          setOverlay(null);
+                          onExportLightSave();
+                        }}
+                      >
+                        <span className="play-row-icon">
+                          <Download size={18} />
+                        </span>
+                        <span className="play-row-text">
+                          <span>导出轻存档</span>
+                          <small>下载 .c2g.json，可在「我的作品」导入恢复</small>
+                        </span>
+                        <ChevronRight size={18} className="play-row-arrow" />
+                      </button>
+                    )}
+
+                    {onResetProgress && (
+                      <button
+                        type="button"
+                        className="play-row"
+                        onClick={() => {
+                          setOverlay(null);
+                          onResetProgress();
+                        }}
+                      >
+                        <span className="play-row-icon">
+                          <RotateCcw size={18} />
+                        </span>
+                        <span className="play-row-text">
+                          <span>重置进度</span>
+                          <small>回到这部作品的开头</small>
+                        </span>
+                        <ChevronRight size={18} className="play-row-arrow" />
+                      </button>
+                    )}
 
                     <button
                       type="button"

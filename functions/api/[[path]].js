@@ -3,16 +3,15 @@
  */
 /**
  * Card2Game Sponsor Proxy + Short-Link Store ("宴请四方"安全代理 + 短链持久化)
- * - POST /api/chat        -> DeepSeek /v1/chat/completions (per-IP daily cap)
- * - POST /api/pixverse    -> PixVerse visual generation (per-IP daily cap)
+ * - POST /api/chat        -> DeepSeek /v1/chat/completions (real-usage ledger, ¥5/visitor)
+ * - POST /api/pixverse    -> PixVerse visual generation (real-usage ledger, $5/visitor)
+ * - GET  /api/usage       -> Visitor real-usage ledger
  * - POST /api/games       -> Publish GamePackage to GAMES_KV, returns { id, editToken }
  * - GET  /api/games/:id   -> Fetch public GamePackage JSON (strips editToken)
  * - PUT  /api/games/:id   -> Update GamePackage JSON (verifies X-Edit-Token)
  */
 
 const ALLOWED_MODELS = new Set(['deepseek-chat', 'deepseek-reasoner']);
-const DAILY_CHAT_LIMIT = 60;
-const DAILY_PIXVERSE_LIMIT = 3;
 const DAILY_PUBLISH_LIMIT = 20;
 const MAX_GAME_BYTES = 1500000; // 1.5 MB
 
@@ -20,7 +19,8 @@ function corsHeaders() {
   return {
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, X-Edit-Token',
+    'Access-Control-Allow-Headers': 'Content-Type, X-Edit-Token, X-Client-Id',
+    'Access-Control-Expose-Headers': 'X-C2G-DeepSeek-Remaining, X-C2G-PixVerse-Remaining',
     'Access-Control-Max-Age': '86400',
   };
 }
@@ -70,6 +70,192 @@ async function checkAndIncrementQuota(request, env, bucket, limit) {
     new Response(String(count + 1), { headers: { 'Cache-Control': 'max-age=86400' } })
   );
   return { allowed: true, count: count + 1, limit };
+}
+
+// ---------------------------------------------------------------------------
+// Real-usage ledger (no login): visitor identified silently by X-Client-Id, IP fallback.
+// Each visitor gets ¥5.00 DeepSeek + $5.00 PixVerse of sponsored usage, billed by real usage.
+// A silent global daily safety cap protects the sponsor budget.
+// ---------------------------------------------------------------------------
+const LEDGER_PREFIX = 'ledger:v1:';
+const GLOBAL_CAP_PREFIX = 'global_cap:v1:';
+const DEFAULT_DEEPSEEK_BUDGET_CNY = 5.0;
+const DEFAULT_PIXVERSE_BUDGET_USD = 5.0;
+const DEFAULT_GLOBAL_DAILY_DEEPSEEK_CNY = 50;
+const DEFAULT_GLOBAL_DAILY_PIXVERSE_USD = 25;
+const RECENT_LIMIT = 25;
+
+// DeepSeek V3 list prices (CNY per 1M tokens)
+const DS_CACHE_HIT_CNY_PER_M = 0.5;
+const DS_CACHE_MISS_CNY_PER_M = 2.0;
+const DS_OUTPUT_CNY_PER_M = 8.0;
+
+const PIXVERSE_VIDEO_USD = 0.25;
+const PIXVERSE_IMAGE_USD = 0.05;
+
+const GLOBAL_CAP_MESSAGE =
+  '今日全站免费体验额度已达安全上限，请明天再试，或填入自己的 API Key / 使用本地 CLI。';
+
+function roundMoney(n, digits = 6) {
+  const f = 10 ** digits;
+  return Math.round((Number(n) || 0) * f) / f;
+}
+
+function envNumber(env, name, fallback) {
+  const v = Number(env?.[name]);
+  return Number.isFinite(v) && v >= 0 && env?.[name] !== undefined && env?.[name] !== '' ? v : fallback;
+}
+
+function clientIp(request) {
+  return (
+    request.headers.get('CF-Connecting-IP') ||
+    request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
+    'unknown'
+  );
+}
+
+function visitorKey(request) {
+  const raw = (request.headers.get('X-Client-Id') || '').trim();
+  if (/^[a-zA-Z0-9_-]{8,64}$/.test(raw)) return 'c_' + raw;
+  return 'ip_' + clientIp(request).replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 64);
+}
+
+function freshLedger() {
+  return {
+    deepseekBudgetCny: DEFAULT_DEEPSEEK_BUDGET_CNY,
+    pixverseBudgetUsd: DEFAULT_PIXVERSE_BUDGET_USD,
+    deepseekSpentCny: 0,
+    pixverseSpentUsd: 0,
+    deepseekCalls: 0,
+    pixverseCalls: 0,
+    promptTokens: 0,
+    completionTokens: 0,
+    recent: [],
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+}
+
+async function loadLedger(env, key) {
+  if (!env.GAMES_KV) return freshLedger();
+  const raw = await env.GAMES_KV.get(LEDGER_PREFIX + key);
+  if (!raw) return freshLedger();
+  try {
+    return { ...freshLedger(), ...JSON.parse(raw) };
+  } catch {
+    return freshLedger();
+  }
+}
+
+async function saveLedger(env, key, ledger) {
+  if (!env.GAMES_KV) return;
+  ledger.updatedAt = Date.now();
+  await env.GAMES_KV.put(LEDGER_PREFIX + key, JSON.stringify(ledger));
+}
+
+function publicLedger(ledger) {
+  const dsBudget = Number(ledger.deepseekBudgetCny ?? DEFAULT_DEEPSEEK_BUDGET_CNY);
+  const pxBudget = Number(ledger.pixverseBudgetUsd ?? DEFAULT_PIXVERSE_BUDGET_USD);
+  const dsSpent = Number(ledger.deepseekSpentCny) || 0;
+  const pxSpent = Number(ledger.pixverseSpentUsd) || 0;
+  return {
+    deepseek: {
+      budgetCny: dsBudget,
+      spentCny: roundMoney(dsSpent),
+      remainingCny: roundMoney(Math.max(0, dsBudget - dsSpent)),
+      calls: Number(ledger.deepseekCalls) || 0,
+      promptTokens: Number(ledger.promptTokens) || 0,
+      completionTokens: Number(ledger.completionTokens) || 0,
+    },
+    pixverse: {
+      budgetUsd: pxBudget,
+      spentUsd: roundMoney(pxSpent),
+      remainingUsd: roundMoney(Math.max(0, pxBudget - pxSpent)),
+      calls: Number(ledger.pixverseCalls) || 0,
+    },
+    recent: Array.isArray(ledger.recent) ? ledger.recent : [],
+  };
+}
+
+function globalDay() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+async function loadGlobalCap(env) {
+  const key = GLOBAL_CAP_PREFIX + globalDay();
+  if (!env.GAMES_KV) return { key, cap: { deepseekCny: 0, pixverseUsd: 0 } };
+  const raw = await env.GAMES_KV.get(key);
+  let cap = { deepseekCny: 0, pixverseUsd: 0 };
+  if (raw) {
+    try {
+      cap = { ...cap, ...JSON.parse(raw) };
+    } catch {
+      // reset malformed record
+    }
+  }
+  return { key, cap };
+}
+
+async function addGlobalSpend(env, service, amount) {
+  if (!env.GAMES_KV) return;
+  const { key, cap } = await loadGlobalCap(env);
+  if (service === 'deepseek') cap.deepseekCny = roundMoney((Number(cap.deepseekCny) || 0) + amount);
+  else cap.pixverseUsd = roundMoney((Number(cap.pixverseUsd) || 0) + amount);
+  cap.updatedAt = Date.now();
+  await env.GAMES_KV.put(key, JSON.stringify(cap), { expirationTtl: 3 * 86400 });
+}
+
+async function globalCapReached(env, service) {
+  const { cap } = await loadGlobalCap(env);
+  if (service === 'deepseek') {
+    return (Number(cap.deepseekCny) || 0) >= envNumber(env, 'GLOBAL_DAILY_DEEPSEEK_CNY', DEFAULT_GLOBAL_DAILY_DEEPSEEK_CNY);
+  }
+  return (Number(cap.pixverseUsd) || 0) >= envNumber(env, 'GLOBAL_DAILY_PIXVERSE_USD', DEFAULT_GLOBAL_DAILY_PIXVERSE_USD);
+}
+
+function globalCapResponse() {
+  return jsonResponse({ error: 'GLOBAL_DAILY_CAP_REACHED', message: GLOBAL_CAP_MESSAGE }, 503);
+}
+
+function quotaExhaustedResponse(service, ledger) {
+  return jsonResponse({ error: 'FREE_QUOTA_EXHAUSTED', service, ledger: publicLedger(ledger) }, 402);
+}
+
+function remainingHeaders(ledger) {
+  const pub = publicLedger(ledger);
+  return {
+    'X-C2G-DeepSeek-Remaining': pub.deepseek.remainingCny.toFixed(4),
+    'X-C2G-PixVerse-Remaining': pub.pixverse.remainingUsd.toFixed(4),
+  };
+}
+
+function computeDeepseekCost(usage, messages, maxTokens) {
+  if (usage && typeof usage === 'object' && (usage.prompt_tokens != null || usage.completion_tokens != null)) {
+    const prompt = Math.max(0, Number(usage.prompt_tokens) || 0);
+    const completion = Math.max(0, Number(usage.completion_tokens) || 0);
+    let hit = Math.max(0, Number(usage.prompt_cache_hit_tokens) || 0);
+    let miss;
+    if (usage.prompt_cache_miss_tokens != null) {
+      miss = Math.max(0, Number(usage.prompt_cache_miss_tokens) || 0);
+    } else {
+      hit = Math.min(hit, prompt);
+      miss = Math.max(0, prompt - hit);
+    }
+    const costCny =
+      (hit * DS_CACHE_HIT_CNY_PER_M + miss * DS_CACHE_MISS_CNY_PER_M + completion * DS_OUTPUT_CNY_PER_M) / 1e6;
+    return { costCny: roundMoney(costCny, 8), promptTokens: prompt, completionTokens: completion, estimated: false };
+  }
+  // Fallback estimate when usage is missing: ~1.6 chars per token for mixed CN/EN input.
+  const chars = JSON.stringify(messages || []).length;
+  const promptTokens = Math.ceil(chars / 1.6);
+  const completionTokens = Math.max(0, Number(maxTokens) || 900);
+  const costCny = (promptTokens * DS_CACHE_MISS_CNY_PER_M + completionTokens * DS_OUTPUT_CNY_PER_M) / 1e6;
+  return { costCny: roundMoney(costCny, 8), promptTokens, completionTokens, estimated: true };
+}
+
+function pushRecent(ledger, entry) {
+  const recent = Array.isArray(ledger.recent) ? ledger.recent : [];
+  ledger.recent = [entry, ...recent].slice(0, RECENT_LIMIT);
 }
 
 export async function onRequest(context) {
@@ -172,6 +358,20 @@ export async function onRequest(context) {
       return jsonResponse({ error: 'Method not allowed' }, 405);
     }
 
+    // --- Real-usage ledger: GET /api/usage ---
+    if (url.pathname === '/api/usage' && request.method === 'GET') {
+      const ledger = await loadLedger(env, visitorKey(request));
+      return new Response(JSON.stringify(publicLedger(ledger)), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          ...remainingHeaders(ledger),
+          ...corsHeaders(),
+        },
+      });
+    }
+
     if (request.method !== 'POST') {
       return jsonResponse({ error: 'Method not allowed' }, 405);
     }
@@ -181,12 +381,13 @@ export async function onRequest(context) {
       if (!env.DEEPSEEK_API_KEY) {
         return jsonResponse({ error: 'DEEPSEEK_API_KEY not configured on worker' }, 503);
       }
-      const quota = await checkAndIncrementQuota(request, env, 'chat', DAILY_CHAT_LIMIT);
-      if (!quota.allowed) {
-        return jsonResponse(
-          { error: `今日免费请客额度（${quota.limit} 次/IP）已用完，可在「API 设置」填入自己的 Key 继续畅玩。` },
-          429
-        );
+      const vKey = visitorKey(request);
+      const ledger = await loadLedger(env, vKey);
+      if (publicLedger(ledger).deepseek.remainingCny <= 0) {
+        return quotaExhaustedResponse('deepseek', ledger);
+      }
+      if (await globalCapReached(env, 'deepseek')) {
+        return globalCapResponse();
       }
       let payload;
       try {
@@ -214,11 +415,38 @@ export async function onRequest(context) {
         }),
       });
       const bodyText = await upstream.text();
+      let billed = ledger;
+      if (upstream.ok) {
+        let usage = null;
+        try {
+          usage = JSON.parse(bodyText)?.usage || null;
+        } catch {
+          usage = null;
+        }
+        const cost = computeDeepseekCost(usage, messages, maxTokens);
+        // Re-read to reduce lost updates from concurrent calls by the same visitor.
+        billed = await loadLedger(env, vKey);
+        billed.deepseekSpentCny = roundMoney((Number(billed.deepseekSpentCny) || 0) + cost.costCny, 8);
+        billed.deepseekCalls = (Number(billed.deepseekCalls) || 0) + 1;
+        billed.promptTokens = (Number(billed.promptTokens) || 0) + cost.promptTokens;
+        billed.completionTokens = (Number(billed.completionTokens) || 0) + cost.completionTokens;
+        pushRecent(billed, {
+          ts: Date.now(),
+          service: 'deepseek',
+          model,
+          promptTokens: cost.promptTokens,
+          completionTokens: cost.completionTokens,
+          costCny: cost.costCny,
+          ...(cost.estimated ? { estimated: true } : {}),
+        });
+        await saveLedger(env, vKey, billed);
+        await addGlobalSpend(env, 'deepseek', cost.costCny);
+      }
       return new Response(bodyText, {
         status: upstream.status,
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
-          'X-Sponsor-Quota-Remaining': String(Math.max(0, quota.limit - quota.count)),
+          ...remainingHeaders(billed),
           ...corsHeaders(),
         },
       });
@@ -229,12 +457,13 @@ export async function onRequest(context) {
       if (!env.PIXVERSE_API_KEY) {
         return jsonResponse({ error: 'PIXVERSE_API_KEY not configured on worker' }, 503);
       }
-      const quota = await checkAndIncrementQuota(request, env, 'pixverse', DAILY_PIXVERSE_LIMIT);
-      if (!quota.allowed) {
-        return jsonResponse(
-          { error: `今日免费动态画面额度（${quota.limit} 次/IP）已用完，明天再试或自行部署代理。` },
-          429
-        );
+      const vKey = visitorKey(request);
+      const ledger = await loadLedger(env, vKey);
+      if (publicLedger(ledger).pixverse.remainingUsd <= 0) {
+        return quotaExhaustedResponse('pixverse', ledger);
+      }
+      if (await globalCapReached(env, 'pixverse')) {
+        return globalCapResponse();
       }
       let payload;
       try {
@@ -264,10 +493,39 @@ export async function onRequest(context) {
         }),
       });
       const bodyText = await upstream.text();
+      let billed = ledger;
+      let submitted = upstream.ok;
+      if (submitted) {
+        try {
+          const parsed = JSON.parse(bodyText);
+          if (parsed && typeof parsed === 'object' && parsed.ErrCode != null && Number(parsed.ErrCode) !== 0) {
+            submitted = false;
+          }
+        } catch {
+          // non-JSON 2xx: treat as submitted
+        }
+      }
+      if (submitted) {
+        const kindRaw = String(payload.kind || payload.type || payload.mode || '').toLowerCase();
+        const isImage = kindRaw === 'image' || kindRaw === 'img' || kindRaw === 'picture';
+        const unitCost = isImage ? PIXVERSE_IMAGE_USD : PIXVERSE_VIDEO_USD;
+        billed = await loadLedger(env, vKey);
+        billed.pixverseSpentUsd = roundMoney((Number(billed.pixverseSpentUsd) || 0) + unitCost);
+        billed.pixverseCalls = (Number(billed.pixverseCalls) || 0) + 1;
+        pushRecent(billed, {
+          ts: Date.now(),
+          service: 'pixverse',
+          kind: isImage ? 'image' : 'video',
+          costUsd: unitCost,
+        });
+        await saveLedger(env, vKey, billed);
+        await addGlobalSpend(env, 'pixverse', unitCost);
+      }
       return new Response(bodyText, {
         status: upstream.status,
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
+          ...remainingHeaders(billed),
           ...corsHeaders(),
         },
       });

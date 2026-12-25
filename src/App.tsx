@@ -1,8 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiSettingsModal } from './components/ApiSettingsModal';
 import { CreatorView } from './components/CreatorView';
 import { EditorDrawer } from './components/EditorDrawer';
 import { LibraryView } from './components/LibraryView';
+import { MyWorksView } from './components/MyWorksView';
+import { QuotaExhaustedModal } from './components/QuotaExhaustedModal';
+import { SiteNav, type SiteTab } from './components/SiteNav';
+import { UsageLedgerModal } from './components/UsageLedgerModal';
 import { PlayView } from './components/PlayView';
 import { SaveManagerModal } from './components/SaveManagerModal';
 import { ShareModal } from './components/ShareModal';
@@ -11,6 +15,31 @@ import { fetchGameFromCloud } from './lib/cloudSync';
 import { requestPixverseVisual, runGameTurn } from './lib/engine';
 import { buildStandaloneHtml } from './lib/htmlExporter';
 import { loadShowcaseGames } from './lib/showcaseLoader';
+import {
+  buildSaveFile,
+  deletePlaySave,
+  deleteWork,
+  getPlaySave,
+  getWork,
+  listPlaySaves,
+  listWorks,
+  migrateLegacyLocalStorage,
+  parseSaveFile,
+  putPlaySave,
+  putPlaySaveState,
+  putWork,
+  touchWork,
+  type LocalWork,
+  type PlaySaveState,
+} from './lib/localDb';
+import {
+  fetchUsageLedger,
+  GLOBAL_CAP_EVENT,
+  QUOTA_EVENT,
+  USAGE_EVENT,
+  type QuotaEventDetail,
+  type UsageLedger,
+} from './lib/usageLedger';
 import {
   decodeGameFromShareHash,
   deleteSaveSlot,
@@ -32,7 +61,7 @@ import type {
   StatDeltaToast,
 } from './types';
 
-type ViewName = 'creator' | 'library' | 'play' | 'studio';
+type ViewName = 'creator' | 'works' | 'library' | 'play' | 'studio';
 
 export const App: React.FC = () => {
   const [view, setView] = useState<ViewName>('creator');
@@ -59,6 +88,20 @@ export const App: React.FC = () => {
   const [shareOpen, setShareOpen] = useState(false);
   const [apiOpen, setApiOpen] = useState(false);
 
+  const [works, setWorks] = useState<LocalWork[]>([]);
+  const [playSaves, setPlaySaves] = useState<Record<string, PlaySaveState>>({});
+  const [worksLoading, setWorksLoading] = useState(true);
+  const [ledger, setLedger] = useState<UsageLedger | null>(null);
+  const [ledgerOpen, setLedgerOpen] = useState(false);
+  const [quotaOpen, setQuotaOpen] = useState(false);
+  const [quotaService, setQuotaService] = useState<'deepseek' | 'pixverse' | null>(null);
+  const [quotaCliFirst, setQuotaCliFirst] = useState(false);
+  const returnViewRef = useRef<ViewName>('library');
+  const activeGameRef = useRef<GamePackage | null>(null);
+  const resumePendingRef = useRef<string | null>(null);
+  const [resumeTick, setResumeTick] = useState(0);
+  activeGameRef.current = activeGame;
+
   const notify = (msg: string) => setToastMsg(msg);
 
   const isLiveApi =
@@ -67,12 +110,15 @@ export const App: React.FC = () => {
 
   // Merge user-created & user-edited games on top of showcase games (by id)
   const allLibraryGames = useMemo(() => {
-    const userMap = new Map(userGames.map((g) => [g.id, g]));
-    const showcaseMerged = showcaseGames.map((g) => userMap.get(g.id) || g);
+    const workMap = new Map<string, GamePackage>([
+      ...userGames.map((g) => [g.id, g] as [string, GamePackage]),
+      ...works.map((w) => [w.id, w.game] as [string, GamePackage]),
+    ]);
+    const showcaseMerged = showcaseGames.map((g) => workMap.get(g.id) || g);
     const showcaseIds = new Set(showcaseGames.map((g) => g.id));
-    const userOnly = userGames.filter((g) => !showcaseIds.has(g.id));
+    const userOnly = [...workMap.values()].filter((g) => !showcaseIds.has(g.id));
     return [...userOnly, ...showcaseMerged];
-  }, [userGames, showcaseGames]);
+  }, [userGames, works, showcaseGames]);
 
   useEffect(() => {
     if (!toastMsg) return;
@@ -86,6 +132,66 @@ export const App: React.FC = () => {
       .catch(() => notify('示范游戏加载失败，请刷新重试'))
       .finally(() => setLoadingLibrary(false));
   }, []);
+
+  const refreshLocal = useCallback(async () => {
+    const [w, sv] = await Promise.all([listWorks(), listPlaySaves()]);
+    setWorks(w);
+    const map: Record<string, PlaySaveState> = {};
+    for (const s of sv) map[s.gameId] = s;
+    setPlaySaves(map);
+  }, []);
+
+  useEffect(() => {
+    void migrateLegacyLocalStorage()
+      .then(() => refreshLocal())
+      .finally(() => setWorksLoading(false));
+  }, [refreshLocal]);
+
+  const refreshLedger = useCallback(() => {
+    if (apiConfig.mode !== 'sponsor' || !apiConfig.sponsorProxyUrl.trim()) return;
+    void fetchUsageLedger(apiConfig.sponsorProxyUrl).then((l) => {
+      if (l) setLedger(l);
+    });
+  }, [apiConfig.mode, apiConfig.sponsorProxyUrl]);
+
+  useEffect(() => {
+    refreshLedger();
+  }, [refreshLedger]);
+
+  useEffect(() => {
+    const onUsage = () => window.setTimeout(refreshLedger, 400);
+    const onQuota = (e: Event) => {
+      const detail = (e as CustomEvent<QuotaEventDetail>).detail;
+      setQuotaService(detail?.service || 'deepseek');
+      if (detail?.ledger) setLedger(detail.ledger);
+      setQuotaCliFirst(false);
+      setQuotaOpen(true);
+      refreshLedger();
+    };
+    const onCap = (e: Event) => {
+      const msg = (e as CustomEvent<string>).detail;
+      setToastMsg(msg || '今日全站免费体验额度已达安全上限，请明天再试，或填入自己的 API Key / 使用本地 CLI。');
+    };
+    window.addEventListener(USAGE_EVENT, onUsage);
+    window.addEventListener(QUOTA_EVENT, onQuota);
+    window.addEventListener(GLOBAL_CAP_EVENT, onCap);
+    return () => {
+      window.removeEventListener(USAGE_EVENT, onUsage);
+      window.removeEventListener(QUOTA_EVENT, onQuota);
+      window.removeEventListener(GLOBAL_CAP_EVENT, onCap);
+    };
+  }, [refreshLedger]);
+
+  // Lightweight auto-save: persist play progress locally whenever the active game changes in play.
+  useEffect(() => {
+    if (view !== 'play' || !activeGame) return;
+    if (resumePendingRef.current === activeGame.id) return;
+    const g = activeGame;
+    const t = window.setTimeout(() => {
+      void putPlaySave(g).then(() => refreshLocal());
+    }, 250);
+    return () => window.clearTimeout(t);
+  }, [activeGame, view, refreshLocal, resumeTick]);
 
   // Handle URL routes: ?g=<id>, ?studio=<id>&token=<token>, #c2g=..., #studio=<id>
   useEffect(() => {
@@ -174,12 +280,30 @@ export const App: React.FC = () => {
     }
   }, [allLibraryGames]);
 
-  const handlePlayGame = (g: GamePackage) => {
+  const handlePlayGame = (g: GamePackage, opts?: { fresh?: boolean }) => {
     if (window.location.hash.startsWith('#studio=')) {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
     }
+    if (view !== 'play' && view !== 'studio') returnViewRef.current = view;
     setActiveGame(structuredClone(g));
     setView('play');
+    void touchWork(g.id, { lastPlayedAt: Date.now() }).then(() => listWorks().then(setWorks));
+    if (!opts?.fresh) {
+      // Resume locally saved progress, if any. Auto-save waits until this settles.
+      resumePendingRef.current = g.id;
+      void getPlaySave(g.id)
+        .then((save) => {
+          if (save?.snapshot && activeGameRef.current?.id === g.id) {
+            setActiveGame(structuredClone(save.snapshot));
+          }
+        })
+        .finally(() => {
+          if (resumePendingRef.current === g.id) resumePendingRef.current = null;
+          setResumeTick((n) => n + 1);
+        });
+    } else {
+      resumePendingRef.current = null;
+    }
   };
 
   const handleOpenStudio = (
@@ -199,6 +323,7 @@ export const App: React.FC = () => {
   const handleSaveFromStudio = (updated: GamePackage) => {
     setActiveGame(structuredClone(updated));
     setUserGames(upsertUserGame(updated));
+    void putWork(updated, { origin: 'edited' }).then(setWorks);
   };
 
   const handleExportHtml = (g: GamePackage) => {
@@ -308,6 +433,85 @@ export const App: React.FC = () => {
     }
   };
 
+  const downloadSaveFile = (game: GamePackage, save?: PlaySaveState | null) => {
+    const { filename, content } = buildSaveFile(game, save);
+    downloadTextFile(filename, content, 'application/json');
+  };
+
+  const handleExportWork = async (work: LocalWork) => {
+    const save = await getPlaySave(work.id);
+    downloadSaveFile(work.game, save || null);
+    notify(`已导出《${work.game.title}》轻存档`);
+  };
+
+  const handleExportActiveSave = async () => {
+    if (!activeGame) return;
+    const work = await getWork(activeGame.id);
+    // Export the authored baseline plus the current play progress.
+    downloadSaveFile(work?.game || activeGame, (await getPlaySave(activeGame.id)) || null);
+    notify('已导出轻存档 .c2g.json');
+  };
+
+  const handleResetProgress = async () => {
+    if (!activeGame) return;
+    if (!window.confirm('重置进度会回到这部作品的开头，确定吗？')) return;
+    const id = activeGame.id;
+    await deletePlaySave(id);
+    const work = await getWork(id);
+    const base = work?.game || showcaseGames.find((g) => g.id === id) || activeGame;
+    setActiveGame(structuredClone({ ...base, id }));
+    await refreshLocal();
+    notify('已重置进度');
+  };
+
+  const handleImportSaveFile = async (file: File) => {
+    try {
+      const text = await file.text();
+      const { game, save } = parseSaveFile(text);
+      await putWork(game, { origin: 'imported' });
+      if (save) await putPlaySaveState({ ...save, gameId: game.id });
+      await refreshLocal();
+      setView('works');
+      notify(`已导入《${game.title}》到我的作品${save ? `（已恢复到第 ${save.turnCount} 回合）` : ''}`);
+    } catch (err) {
+      notify(err instanceof Error ? `导入失败：${err.message}` : '导入失败，请检查文件');
+    }
+  };
+
+  const handleDeleteWork = async (work: LocalWork) => {
+    if (!window.confirm(`删除《${work.game.title}》？本机上的这部作品和进度都会移除。`)) return;
+    setWorks(await deleteWork(work.id));
+    await refreshLocal();
+    notify('已删除作品');
+  };
+
+  const handleContinueWork = (work: LocalWork) => {
+    returnViewRef.current = 'works';
+    handlePlayGame(work.game);
+    returnViewRef.current = 'works';
+  };
+
+  const navigate = (tab: SiteTab) => {
+    if (window.location.hash.startsWith('#studio=')) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+    setView(tab);
+  };
+
+  const siteNav = (active: SiteTab | 'studio' | 'play', pageLabel?: string) => (
+    <SiteNav
+      active={active}
+      pageLabel={pageLabel}
+      worksCount={works.length}
+      apiConfig={apiConfig}
+      isLiveApi={isLiveApi}
+      ledger={ledger}
+      onNavigate={navigate}
+      onOpenApi={() => setApiOpen(true)}
+      onOpenLedger={() => setLedgerOpen(true)}
+    />
+  );
+
   return (
     <>
       {view === 'creator' && (
@@ -319,17 +523,39 @@ export const App: React.FC = () => {
           isLiveApi={isLiveApi}
           onChangeShell={setShellMode}
           onChangeTheme={setHudTheme}
-          onGameCreated={(g) => setUserGames(upsertUserGame(g))}
+          onGameCreated={(g) => {
+            setUserGames(upsertUserGame(g));
+            void putWork(g, { origin: 'created' }).then(setWorks);
+          }}
           onOpenPlay={handlePlayGame}
           onOpenStudio={handleOpenStudio}
           onOpenLibrary={() => setView('library')}
           onOpenApi={() => setApiOpen(true)}
+          nav={siteNav('creator')}
+        />
+      )}
+
+      {view === 'works' && (
+        <MyWorksView
+          nav={siteNav('works')}
+          works={works}
+          saves={playSaves}
+          loading={worksLoading}
+          onContinue={handleContinueWork}
+          onEdit={(w) => {
+            returnViewRef.current = 'works';
+            handleOpenStudio(w.game);
+          }}
+          onExport={(w) => void handleExportWork(w)}
+          onDelete={(w) => void handleDeleteWork(w)}
+          onImportFile={(f) => void handleImportSaveFile(f)}
+          onCreateNew={() => setView('creator')}
         />
       )}
 
       {view === 'library' && (
         <LibraryView
-          games={allLibraryGames}
+          games={showcaseGames}
           loading={loadingLibrary}
           isLiveApi={isLiveApi}
           onPlay={handlePlayGame}
@@ -338,6 +564,7 @@ export const App: React.FC = () => {
           onOpenStudio={(g) => handleOpenStudio(g)}
           onBackToCreator={() => setView('creator')}
           onOpenApi={() => setApiOpen(true)}
+          nav={siteNav('library')}
         />
       )}
 
@@ -353,7 +580,7 @@ export const App: React.FC = () => {
           onPlay={handlePlayGame}
           onBackToLibrary={() => {
             window.history.replaceState(null, '', window.location.pathname + window.location.search);
-            setView('library');
+            setView(returnViewRef.current === 'studio' || returnViewRef.current === 'play' ? 'works' : returnViewRef.current);
           }}
           onOpenCreator={() => {
             window.history.replaceState(null, '', window.location.pathname + window.location.search);
@@ -370,7 +597,7 @@ export const App: React.FC = () => {
           pixverseBusy={pixverseBusy}
           recentDeltas={recentDeltas}
           deltaToasts={deltaToasts}
-          onBack={() => setView('library')}
+          onBack={() => setView(returnViewRef.current === 'play' || returnViewRef.current === 'studio' ? 'works' : returnViewRef.current)}
           onAction={handleAction}
           onSwitchLocation={handleSwitchLocation}
           onSelectCast={handleSelectCast}
@@ -379,6 +606,8 @@ export const App: React.FC = () => {
           onOpenEditor={() => setEditorOpen(true)}
           onOpenStudio={() => handleOpenStudio(activeGame, cloudContext || undefined)}
           onOpenSaves={() => setSavesOpen(true)}
+          onExportLightSave={() => void handleExportActiveSave()}
+          onResetProgress={() => void handleResetProgress()}
           onOpenShare={() => setShareOpen(true)}
           onOpenApi={() => setApiOpen(true)}
         />
@@ -392,6 +621,7 @@ export const App: React.FC = () => {
             onChange={(next) => {
               setActiveGame(next);
               setUserGames(upsertUserGame(next));
+              void putWork(next, { origin: 'edited' }).then(setWorks);
             }}
             onClose={() => setEditorOpen(false)}
             onNotify={notify}
@@ -432,6 +662,35 @@ export const App: React.FC = () => {
           />
         </>
       )}
+
+      <UsageLedgerModal
+        open={ledgerOpen}
+        proxyUrl={apiConfig.sponsorProxyUrl}
+        ledger={ledger}
+        onLedger={setLedger}
+        onOpenApi={() => {
+          setLedgerOpen(false);
+          setApiOpen(true);
+        }}
+        onOpenCli={() => {
+          setLedgerOpen(false);
+          setQuotaService(null);
+          setQuotaCliFirst(true);
+          setQuotaOpen(true);
+        }}
+        onClose={() => setLedgerOpen(false)}
+      />
+
+      <QuotaExhaustedModal
+        open={quotaOpen}
+        service={quotaService}
+        cliFirst={quotaCliFirst}
+        onUseOwnKey={() => {
+          setQuotaOpen(false);
+          setApiOpen(true);
+        }}
+        onClose={() => setQuotaOpen(false)}
+      />
 
       <ApiSettingsModal
         open={apiOpen}

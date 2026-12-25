@@ -1,3 +1,4 @@
+import { inspectSponsorResponse, sponsorHeaders } from './usageLedger';
 import type {
   ApiConfig,
   GamePackage,
@@ -252,7 +253,7 @@ export async function callChatCompletion(
     const endpoint = apiConfig.sponsorProxyUrl.replace(/\/+$/, '') + '/api/chat';
     const resp = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: sponsorHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         model: apiConfig.model || 'deepseek-chat',
         messages,
@@ -260,6 +261,7 @@ export async function callChatCompletion(
         temperature: 0.8,
       }),
     });
+    await inspectSponsorResponse(resp);
     if (!resp.ok) {
       const errText = await resp.text().catch(() => '');
       throw new Error(`代理接口返回 ${resp.status}${errText ? '：' + errText.slice(0, 120) : ''}`);

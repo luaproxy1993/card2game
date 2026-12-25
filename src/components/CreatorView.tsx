@@ -30,6 +30,7 @@ interface Props {
   onOpenStudio: (game: GamePackage, cloud?: { id: string; editToken: string }) => void;
   onOpenLibrary: () => void;
   onOpenApi: () => void;
+  nav?: React.ReactNode;
 }
 
 interface BuildStep {
@@ -86,6 +87,7 @@ export const CreatorView: React.FC<Props> = ({
   onOpenStudio,
   onOpenLibrary,
   onOpenApi,
+  nav,
 }) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -291,37 +293,39 @@ export const CreatorView: React.FC<Props> = ({
 
   return (
     <div className="studio">
-      <header className="topbar">
-        <div className="brand">
-          <div className="brand-mark" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-              <path
-                d="M12 2L20 12L12 22L4 12L12 2Z"
-                fill="currentColor"
-                fillOpacity="0.12"
-                stroke="currentColor"
-                strokeWidth="1.8"
-              />
-              <circle cx="12" cy="12" r="2.6" fill="currentColor" />
-            </svg>
+      {nav ?? (
+        <header className="topbar">
+          <div className="brand">
+            <div className="brand-mark" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+                <path
+                  d="M12 2L20 12L12 22L4 12L12 2Z"
+                  fill="currentColor"
+                  fillOpacity="0.12"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                />
+                <circle cx="12" cy="12" r="2.6" fill="currentColor" />
+              </svg>
+            </div>
+            <span className="brand-name">Card2Game</span>
+            <span className="brand-sep" />
+            <span className="brand-page">Creator</span>
           </div>
-          <span className="brand-name">Card2Game</span>
-          <span className="brand-sep" />
-          <span className="brand-page">Creator</span>
-        </div>
-
-        <div className="topbar-right">
-          <button type="button" className="navlink" onClick={onOpenApi}>
-            <span className={`status-dot ${isLiveApi ? 'live' : ''}`} />
-            <span>API 设置</span>
-          </button>
-          <button type="button" className="navlink" onClick={onOpenLibrary}>
-            <span>示范游戏</span>
-            <span className="pill-count">{libraryCount}</span>
-            <ChevronRight size={14} />
-          </button>
-        </div>
-      </header>
+  
+          <div className="topbar-right">
+            <button type="button" className="navlink" onClick={onOpenApi}>
+              <span className={`status-dot ${isLiveApi ? 'live' : ''}`} />
+              <span>API 设置</span>
+            </button>
+            <button type="button" className="navlink" onClick={onOpenLibrary}>
+              <span>示范游戏</span>
+              <span className="pill-count">{libraryCount}</span>
+              <ChevronRight size={14} />
+            </button>
+          </div>
+        </header>
+      )}
 
       <div className="scroll">
         <div className="column">
