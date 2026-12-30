@@ -183,7 +183,7 @@ ${NATURAL_SPOKEN_CHINESE_RULE}`;
         id: 'npc_main',
         name: charName,
         role: raw.tags[0] || modeLabel + '主角',
-        personality: raw.personality || '克制有主见',
+        personality: raw.personality.slice(0, 800) || '克制有主见',
         speechStyle: '自然口语',
         bustUrl: portraitUrl,
         homeScene: locations[0].id,
@@ -192,7 +192,7 @@ ${NATURAL_SPOKEN_CHINESE_RULE}`;
     portraitUrl,
     backdropUrl,
     worldSummary: summary || `与${charName}展开的一段互动故事。`,
-    speechStyle: raw.personality || '自然口语、简短利落、符合角色性格',
+    speechStyle: raw.personality.slice(0, 800) || '自然口语、简短利落、符合角色性格',
     systemPrompt,
     turn: 0,
     timeLabel: '第 0 回合',
@@ -246,6 +246,30 @@ export async function callChatCompletion(
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
   maxTokens = 1000
 ): Promise<string> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('DeepSeek 响应超时（45 秒），请稍后重试'));
+      controller.abort();
+    }, 45000);
+  });
+  try {
+    return await Promise.race([
+      callChatCompletionInner(apiConfig, messages, maxTokens, controller.signal),
+      timeout,
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function callChatCompletionInner(
+  apiConfig: ApiConfig,
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+  maxTokens: number,
+  signal: AbortSignal
+): Promise<string> {
   if (apiConfig.mode === 'sponsor') {
     if (!apiConfig.sponsorProxyUrl.trim()) {
       throw new Error('尚未填写作者请客代理地址');
@@ -253,6 +277,7 @@ export async function callChatCompletion(
     const endpoint = apiConfig.sponsorProxyUrl.replace(/\/+$/, '') + '/api/chat';
     const resp = await fetch(endpoint, {
       method: 'POST',
+      signal,
       headers: sponsorHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         model: apiConfig.model || 'deepseek-chat',
@@ -282,6 +307,7 @@ export async function callChatCompletion(
     const url = base.endsWith('/v1') ? `${base}/chat/completions` : `${base}/v1/chat/completions`;
     const resp = await fetch(url, {
       method: 'POST',
+      signal,
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiConfig.apiKey.trim()}`,
@@ -306,6 +332,19 @@ export async function callChatCompletion(
   }
 
   throw new Error('当前为离线体验模式');
+}
+
+function selectLoreForCompiler(entries: string[] | undefined): string[] {
+  const source = (entries || []).filter((entry) => typeof entry === 'string' && entry.trim()).slice(0, 8);
+  const out: string[] = [];
+  let remaining = 1500;
+  for (let i = 0; i < source.length; i++) {
+    const budget = Math.floor(remaining / (source.length - i));
+    const entry = source[i].slice(0, budget);
+    if (entry) out.push(entry);
+    remaining -= entry.length;
+  }
+  return out;
 }
 
 export async function compileCardToGame(
@@ -355,10 +394,11 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
           role: 'user',
           content: JSON.stringify({
             name: raw.name,
-            description: raw.description.slice(0, 1100),
-            personality: raw.personality.slice(0, 350),
-            scenario: raw.scenario.slice(0, 450),
-            firstMes: raw.firstMes.slice(0, 350),
+            description: raw.description.slice(0, 2800),
+            personality: raw.personality.slice(0, 800),
+            scenario: raw.scenario.slice(0, 1000),
+            firstMes: raw.firstMes.slice(0, 800),
+            loreEntries: selectLoreForCompiler(raw.loreEntries),
           }),
         },
       ],

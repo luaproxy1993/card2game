@@ -7,14 +7,14 @@ const API_CONFIG_KEY = 'card2game_api_config_v1';
 function readEnvProxyUrl(): string {
   return (
     (import.meta as unknown as { env?: Record<string, string | undefined> }).env
-      ?.VITE_SPONSOR_PROXY_URL || ''
-  ).trim();
+      ?.VITE_SPONSOR_PROXY_URL || 'https://card2game.pages.dev'
+  ).trim() || 'https://card2game.pages.dev';
 }
 
 export function getDefaultApiConfig(): ApiConfig {
   const envProxy = readEnvProxyUrl();
   return {
-    mode: envProxy ? 'sponsor' : 'offline',
+    mode: 'sponsor',
     sponsorProxyUrl: envProxy,
     baseUrl: 'https://api.deepseek.com',
     apiKey: '',
@@ -36,14 +36,12 @@ export function loadApiConfig(): ApiConfig {
     const hasOwnKey = merged.mode === 'byok' && Boolean((merged.apiKey || '').trim());
     if (hasOwnKey) return merged;
 
-    // Older builds defaulted to offline with an empty proxy address (no proxy was deployed yet).
-    // Upgrade those saved defaults to 作者请客, unless the visitor explicitly picked offline
-    // after the proxy was available (recorded by saveApiConfig).
+    // Older builds defaulted to offline. Migrate those settings once to the sponsor proxy.
+    // Offline choices saved after this migration remain respected.
     const savedProxy = (saved.sponsorProxyUrl || '').trim();
     const legacyOfflineDefault =
       (saved.mode === 'offline' || saved.mode === undefined) &&
-      !savedProxy &&
-      !(saved as { offlineChosen?: boolean }).offlineChosen;
+      !(saved as { sponsorDefaultV2?: boolean }).sponsorDefaultV2;
     const sponsorWithoutProxy = saved.mode === 'sponsor' && !savedProxy;
     const byokWithoutKey = saved.mode === 'byok' && !savedProxy;
 
@@ -68,7 +66,7 @@ export function loadApiConfig(): ApiConfig {
 
 export function saveApiConfig(config: ApiConfig): void {
   // Remember an explicit 离线示范模式 choice so the auto-upgrade above does not override it later.
-  const record = { ...config, offlineChosen: config.mode === 'offline' };
+  const record = { ...config, offlineChosen: config.mode === 'offline', sponsorDefaultV2: true };
   localStorage.setItem(API_CONFIG_KEY, JSON.stringify(record));
 }
 

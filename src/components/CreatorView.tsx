@@ -105,6 +105,7 @@ export const CreatorView: React.FC<Props> = ({
   const stageRef = useRef(0);
   const percentRef = useRef(0);
   const timerRef = useRef<number | null>(null);
+  const runningRef = useRef(false);
 
   const stopPercentTimer = () => {
     if (timerRef.current != null) {
@@ -156,6 +157,8 @@ export const CreatorView: React.FC<Props> = ({
   const runPipeline = async (
     loader: () => Promise<{ raw: ImportedCardRaw; summary: string }>
   ) => {
+    if (runningRef.current) return;
+    runningRef.current = true;
     setBusy(true);
     setErr(null);
     setResult(null);
@@ -169,11 +172,30 @@ export const CreatorView: React.FC<Props> = ({
 
     try {
       const step0At = performance.now();
-      const { raw, summary } = await loader();
+      // Paint the initial progress before starting to read and decode the card.
+      await sleep(0);
+      let parseTimer: number | undefined;
+      let loaded: { raw: ImportedCardRaw; summary: string };
+      try {
+        loaded = await Promise.race([
+          loader(),
+          new Promise<never>((_, reject) => {
+            parseTimer = window.setTimeout(
+              () => reject(new Error('解析角色卡超时，请重新上传或改用粘贴设定。')),
+              25000
+            );
+          }),
+        ]);
+      } finally {
+        if (parseTimer !== undefined) window.clearTimeout(parseTimer);
+      }
+      const { raw, summary } = loaded;
       await holdStep(0, step0At);
       setStep(0, 'done', summary);
 
       stageRef.current = 1;
+      percentRef.current = Math.max(percentRef.current, STEP_RANGE[1].from);
+      setPercent(percentRef.current);
       setActiveStep(1);
       setStep(
         1,
@@ -248,6 +270,8 @@ export const CreatorView: React.FC<Props> = ({
       stopPercentTimer();
       setErr(e instanceof Error ? e.message : '导入失败，请换一张角色卡或改用粘贴设定。');
     } finally {
+      stopPercentTimer();
+      runningRef.current = false;
       setBusy(false);
     }
   };
@@ -256,7 +280,7 @@ export const CreatorView: React.FC<Props> = ({
     if (!file || busy) return;
     void runPipeline(async () => {
       const raw = await parseUploadedCardFile(file);
-      const len = (raw.description + raw.personality + raw.scenario).length;
+      const len = (raw.description.length + raw.personality.length + raw.scenario.length);
       return {
         raw,
         summary: `${raw.sourceKind === 'png' ? 'PNG 角色卡' : 'JSON 角色卡'}「${raw.name}」· ${raw.portraitDataUrl ? '含立绘' : '无图'} · ${len} 字设定`,

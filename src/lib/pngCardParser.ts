@@ -12,16 +12,31 @@ function readUint32BE(bytes: Uint8Array, offset: number): number {
   );
 }
 
+const latin1Decoder = new TextDecoder('latin1');
+
 function decodeLatin1(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i++) {
-    out += String.fromCharCode(bytes[i]);
-  }
-  return out;
+  return latin1Decoder.decode(bytes);
 }
 
 function decodeBase64ToUtf8(b64: string): string {
-  const cleaned = b64.replace(/\s+/g, '');
+  let cleaned = /\s/.test(b64) ? b64.replace(/\s+/g, '') : b64;
+  if (cleaned.includes('-') || cleaned.includes('_')) {
+    cleaned = cleaned.replace(/[-_]/g, (ch) => (ch === '-' ? '+' : '/'));
+  }
+  let end = cleaned.length;
+  while (end > 0 && cleaned.charCodeAt(end - 1) === 61) end--;
+  if (end !== cleaned.length) cleaned = cleaned.slice(0, end);
+  const remainder = cleaned.length % 4;
+  if (remainder === 1) throw new Error('角色卡 Base64 数据无效，请重新导出后上传');
+  if (remainder === 2) cleaned += '==';
+  else if (remainder === 3) cleaned += '=';
+
+  const native = Uint8Array as typeof Uint8Array & {
+    fromBase64?: (value: string) => Uint8Array;
+  };
+  if (typeof native.fromBase64 === 'function') {
+    return new TextDecoder('utf-8').decode(native.fromBase64(cleaned));
+  }
   const binary = atob(cleaned);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
@@ -30,15 +45,72 @@ function decodeBase64ToUtf8(b64: string): string {
   return new TextDecoder('utf-8').decode(bytes);
 }
 
+async function withParserTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 async function inflateZlib(compressed: Uint8Array): Promise<Uint8Array> {
   if (typeof DecompressionStream === 'undefined') {
     throw new Error('当前浏览器不支持压缩的 iTXt PNG 块解压');
   }
   const safeCopy = new Uint8Array(compressed.byteLength);
   safeCopy.set(compressed);
-  const stream = new Blob([safeCopy]).stream().pipeThrough(new DecompressionStream('deflate'));
-  const buf = await new Response(stream).arrayBuffer();
-  return new Uint8Array(buf);
+  const deadline = Date.now() + 5000;
+  let lastError: unknown;
+
+  for (const format of ['deflate', 'deflate-raw'] as const) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    // Leave time for the raw-deflate fallback if the first attempt stalls.
+    const limit = format === 'deflate' ? Math.min(remaining, 3000) : remaining;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const stream = new Blob([safeCopy]).stream().pipeThrough(new DecompressionStream(format));
+      reader = stream.getReader();
+      const current = reader;
+      const readAll = async () => {
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        while (true) {
+          const { done, value } = await current.read();
+          if (done) break;
+          if (value) {
+            total += value.byteLength;
+            if (total > 64 * 1024 * 1024) throw new Error('PNG 角色卡解压后的内容过大');
+            chunks.push(value);
+          }
+        }
+        const out = new Uint8Array(total);
+        let pos = 0;
+        for (const chunk of chunks) {
+          out.set(chunk, pos);
+          pos += chunk.byteLength;
+        }
+        return out;
+      };
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('PNG 角色卡解压超时，请重新导出后上传')), limit);
+      });
+      return await Promise.race([readAll(), timeout]);
+    } catch (err) {
+      lastError = err;
+      if (reader) void reader.cancel().catch(() => {});
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('PNG 角色卡解压失败');
 }
 
 /**
@@ -146,6 +218,9 @@ export function normalizeCardObject(
   sourceKind: 'png' | 'json',
   portraitDataUrl?: string
 ): ImportedCardRaw {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    throw new Error('角色卡内容不是有效的 JSON 对象');
+  }
   // Check if this is already a Card2Game exported GamePackage or SaveSlot
   if (
     obj &&
@@ -224,11 +299,31 @@ export async function resizeImageFileToDataUrl(
   quality = 0.84
 ): Promise<string> {
   return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
     const img = new Image();
-    img.onload = () => {
+    let url: string | null = null;
+    let settled = false;
+    let bitmapStarted = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      img.onload = null;
+      img.onerror = null;
+      if (url) {
+        URL.revokeObjectURL(url);
+        url = null;
+      }
+    };
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err instanceof Error ? err : new Error('图片读取失败'));
+    };
+    const render = (source: HTMLImageElement | ImageBitmap, width: number, height: number) => {
+      if (settled) return;
       try {
-        let { width, height } = img;
+        if (!width || !height) throw new Error('图片尺寸无效');
         if (width > maxDim || height > maxDim) {
           const scale = maxDim / Math.max(width, height);
           width = Math.max(1, Math.round(width * scale));
@@ -238,45 +333,89 @@ export async function resizeImageFileToDataUrl(
         canvas.width = width;
         canvas.height = height;
         const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          URL.revokeObjectURL(url);
-          reject(new Error('无法创建 Canvas 缩放图片'));
-          return;
-        }
-        ctx.drawImage(img, 0, 0, width, height);
+        if (!ctx) throw new Error('无法创建 Canvas 缩放图片');
+        ctx.drawImage(source, 0, 0, width, height);
         let dataUrl = canvas.toDataURL('image/webp', quality);
         if (!dataUrl.startsWith('data:image/webp')) {
           dataUrl = canvas.toDataURL('image/jpeg', quality);
         }
-        URL.revokeObjectURL(url);
+        settled = true;
+        cleanup();
         resolve(dataUrl);
       } catch (err) {
-        URL.revokeObjectURL(url);
-        reject(err);
+        fail(err);
       }
     };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error('图片读取失败'));
+    const renderImage = () => render(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+    const bitmapFallback = () => {
+      if (settled || bitmapStarted) return;
+      bitmapStarted = true;
+      if (typeof createImageBitmap !== 'function') {
+        fail(new Error('图片读取失败'));
+        return;
+      }
+      try {
+        createImageBitmap(file).then(
+          (bitmap) => {
+            try {
+              render(bitmap, bitmap.width, bitmap.height);
+            } finally {
+              bitmap.close();
+            }
+          },
+          () => fail(new Error('图片读取失败'))
+        );
+      } catch {
+        fail(new Error('图片读取失败'));
+      }
     };
-    img.src = url;
+
+    timer = setTimeout(() => {
+      fail(new Error('立绘读取超时，请换一张图片或重新上传'));
+      img.removeAttribute('src');
+    }, 8000);
+
+    try {
+      url = URL.createObjectURL(file);
+      img.onload = renderImage;
+      img.onerror = bitmapFallback;
+      img.src = url;
+      if (typeof img.decode === 'function') {
+        img.decode().then(renderImage, () => {
+          if (settled) return;
+          if (img.complete && img.naturalWidth > 0) {
+            renderImage();
+          } else if (img.complete) {
+            bitmapFallback();
+          }
+          // Otherwise wait for onload/onerror; the timeout bounds both.
+        });
+      }
+    } catch {
+      bitmapFallback();
+    }
   });
 }
 
 export async function parseUploadedCardFile(file: File): Promise<ImportedCardRaw> {
   const lower = file.name.toLowerCase();
   if (lower.endsWith('.json') || file.type === 'application/json') {
-    const text = await file.text();
-    const parsed = JSON.parse(text) as Record<string, unknown>;
+    const text = await withParserTimeout(file.text(), 10000, '读取 JSON 角色卡超时，请重新上传');
+    const parsed = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text) as Record<string, unknown>;
     return normalizeCardObject(parsed, 'json');
   }
 
   if (lower.endsWith('.png') || file.type === 'image/png') {
-    const [buffer, portraitDataUrl] = await Promise.all([
-      file.arrayBuffer(),
-      resizeImageFileToDataUrl(file, 720, 0.85),
+    const [buffer, portrait] = await Promise.all([
+      withParserTimeout(file.arrayBuffer(), 10000, '读取 PNG 角色卡超时，请重新上传'),
+      resizeImageFileToDataUrl(file, 720, 0.85).then(
+        (value) => ({ value, error: null as unknown }),
+        (error: unknown) => ({ value: undefined, error: error ?? new Error('图片读取失败') })
+      ),
     ]);
     const charaObj = await extractCharaJsonFromPngBuffer(buffer);
+    const portraitDataUrl = portrait.value;
+    if (portrait.error && !charaObj) throw portrait.error;
     if (!charaObj) {
       // Still allow plain PNG portrait upload as a character base!
       const baseName = file.name.replace(/\.png$/i, '').slice(0, 24) || '神秘来客';
