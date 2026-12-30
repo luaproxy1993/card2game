@@ -133,6 +133,12 @@ export const PlayView: React.FC<Props> = ({
   const activeCast =
     game.cast.find((c) => c.id === game.activeCastId) || game.cast[0];
   const bustUrl = activeCast?.bustUrl || game.portraitUrl;
+  // Pure-text games use a full-frame scene illustration as the "portrait"; never overlay it as a bust,
+  // otherwise it covers every location with the opening scene.
+  const bustIsSceneArt =
+    Boolean(bustUrl) &&
+    (game.sourceKind === 'prompt' ||
+      game.locations.some((l) => l.backdropUrl === bustUrl || l.stageCompositeUrl === bustUrl));
   const sceneLoopUrl = currentLoc?.idleLoopUrl || '';
   const hasPerLocationLoops = game.locations.some((l) => Boolean(l.idleLoopUrl));
   const splatUrl = currentLoc?.splatUrl || '';
@@ -531,7 +537,7 @@ export const PlayView: React.FC<Props> = ({
             />
           ) : (
             <>
-              {bustUrl && !fullFrameLoop && !stageCompositeStill && (
+              {bustUrl && !fullFrameLoop && !stageCompositeStill && !bustIsSceneArt && (
                 <img
                   ref={bustRef}
                   className="play-bust bust-transparent"
