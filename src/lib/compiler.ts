@@ -1,4 +1,5 @@
 import {
+  buildFallbackComicVisualPrompt,
   buildThreeActsFromOpening,
   inferFeaturedCharacter,
   isBadCharacterName,
@@ -465,7 +466,7 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
 【关键约束】
 1. characterName 必须是立绘对应的主要互动角色（NPC / 女主或男主，例如 {{char 1}} 或 <Main_Character> 中的姓名）。绝对不能填玩家 {{user}}/<user> 的身份、头衔或占位词（如「刘家独子」「主角」「玩家」「你」）。
 2. title 优先保留原卡故事名（如果原卡 name 本身就是故事名，如「迟归人」，直接保留）。
-3. comicIntro 必须严格依据原卡 firstMes 的真实剧情，提炼 3 幕前期交代漫画（每幕 1 句 title + 40-90 字中文 caption），不能凭空编造原卡没有的剧情，且不得包含任何 XML/HTML/插件占位标签（如 <StatusPlaceHolderImpl/>）。
+3. comicIntro 必须严格依据原卡 firstMes 的真实剧情，提炼 3 幕前期交代漫画（每幕含中文 title、40-90 字中文 caption、以及 35-65 词英文 visualPrompt）。硬性要求：每一幕的 visualPrompt 必须忠实描绘该幕剧情发生的真实具体场景、人物年龄/姿态、环境道具、时间光线与氛围（例如老人病榻医院病房黄昏、重返十八岁盛夏教室窗边、校门口或课桌重逢等），三幕画面必须截然不同且有剧情推进感，绝对禁止三幕都画成同一张主角大头立绘！保持与原作一致的 2D 动漫/半写实插画画风，4:3 横版分镜构图，禁止文字水印，且不得包含任何 XML/HTML/插件占位标签（如 <StatusPlaceHolderImpl/>）。
 只输出严格 JSON：
 {
   "title": "6-16字中文游戏名",
@@ -475,13 +476,13 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
   "speechStyle": "20-50字口吻指南",
   "objective": "15-36字当前目标",
   "visualPrompt": "45-85词英文画面提示词（9:16竖屏，严格还原原作的时代背景、地域文化、核心地点与氛围，写明2D动漫/半写实插画画风与光线构图，绝不使用西式随机素材，禁止文字水印）",
-  "locations": [{"id":"loc-1","name":"地点名","description":"一句描写","atmosphere":"氛围"}],
+  "locations": [{"id":"loc-1","name":"地点名","description":"一句描写","atmosphere":"氛围","backdropPrompt":"30-55词英文9:16空镜场景背景提示词（2D anime semi-realistic background illustration，精确描绘该地点建筑/陈设/光线/时代感，严格无前景人物 NO people, NO characters, no text）"}],
   "stats": [{"id":"stat-1","label":"2-4字数值名","value":30,"min":0,"max":100}],
   "choices": [{"id":"c1","label":"短选项1"},{"id":"c2","label":"短选项2"},{"id":"c3","label":"短选项3"}],
 ${!raw.firstMes.trim() ? '  "openingNarration": "120-260字忠实于原设定的开场白（原设定无显式开场白时必填）",\n' : ''}  "comicIntro": [
-    {"title":"第一幕标题","caption":"基于原卡开场前半段的40-90字剧情交代"},
-    {"title":"第二幕标题","caption":"基于原卡开场转折/相遇的40-90字剧情交代"},
-    {"title":"第三幕标题","caption":"基于原卡开场当前局面的40-90字剧情交代"}
+    {"title":"第一幕标题","caption":"基于原卡开场前半段的40-90字剧情交代","visualPrompt":"35-65词英文4:3场景分镜提示词：具体描绘第一幕发生的真实环境、人物年龄与姿态、道具、光线与情绪（2D anime semi-realistic illustration, cinematic wide shot, no text, no watermark）"},
+    {"title":"第二幕标题","caption":"基于原卡开场转折/相遇的40-90字剧情交代","visualPrompt":"35-65词英文4:3场景分镜提示词：与第一幕明显不同的第二幕真实场景与画面内容（2D anime semi-realistic illustration, no text, no watermark）"},
+    {"title":"第三幕标题","caption":"基于原卡开场当前局面的40-90字剧情交代","visualPrompt":"35-65词英文4:3场景分镜提示词：与前两幕明显不同的第三幕真实场景与氛围（2D anime semi-realistic illustration, no text, no watermark）"}
   ]
 }`;
 
@@ -505,7 +506,7 @@ ${!raw.firstMes.trim() ? '  "openingNarration": "120-260字忠实于原设定的
           }),
         },
       ],
-      1050
+      1550
     );
     const parsed = parseJsonLoose(content);
     const locations =
@@ -516,6 +517,11 @@ ${!raw.firstMes.trim() ? '  "openingNarration": "120-260字忠实于原设定的
             description: String(l.description || ''),
             atmosphere: String(l.atmosphere || ''),
             backdropUrl: localBase.backdropUrl,
+            backdropPrompt:
+              typeof l.backdropPrompt === 'string' && l.backdropPrompt.trim().length >= 16
+                ? l.backdropPrompt.trim()
+                : undefined,
+            backdropGenerated: false,
           }))
         : localBase.locations;
 
@@ -551,15 +557,26 @@ ${!raw.firstMes.trim() ? '  "openingNarration": "120-260字忠实于原设定的
     const useAiOpening = !hasOriginalOpening && Boolean(aiNarration || aiSpeech);
     const openingNarration = useAiOpening ? aiNarration : localBase.currentNarration;
     const openingSpeech = useAiOpening ? aiSpeech : localBase.currentSpeech;
+    const compiledTitle = String(parsed.title || localBase.title);
     const comicPanels =
       Array.isArray(parsed.comicIntro) && parsed.comicIntro.length >= 2
-        ? (parsed.comicIntro as Array<Record<string, unknown>>).slice(0, 3).map((p, idx) => ({
-            act: idx + 1,
-            title: sanitizeCardText(String(p.title || `第 ${idx + 1} 幕`), characterName),
-            caption: sanitizeCardText(String(p.caption || ''), characterName),
-            image: localBase.portraitUrl || localBase.backdropUrl,
-            framing: (['wide', 'mid', 'close'] as const)[idx] || 'mid',
-          })).filter((p) => p.caption.length >= 6)
+        ? (parsed.comicIntro as Array<Record<string, unknown>>).slice(0, 3).map((p, idx) => {
+            const actTitle = sanitizeCardText(String(p.title || `第 ${idx + 1} 幕`), characterName);
+            const actCaption = sanitizeCardText(String(p.caption || ''), characterName);
+            const rawVp = typeof p.visualPrompt === 'string' ? p.visualPrompt.trim() : '';
+            return {
+              act: idx + 1,
+              title: actTitle,
+              caption: actCaption,
+              image: localBase.portraitUrl || localBase.backdropUrl,
+              framing: (['wide', 'mid', 'close'] as const)[idx] || 'mid',
+              visualPrompt:
+                rawVp.length >= 16
+                  ? rawVp
+                  : buildFallbackComicVisualPrompt(compiledTitle, actTitle, actCaption, idx),
+              imageGenerated: false,
+            };
+          }).filter((p) => p.caption.length >= 6)
         : [];
     const comicIntro =
       comicPanels.length >= 2

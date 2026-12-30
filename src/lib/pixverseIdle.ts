@@ -1,4 +1,4 @@
-import type { ApiConfig, GamePackage } from '../types';
+import type { ApiConfig, ComicPanel, GamePackage, LocationDef } from '../types';
 import { inspectSponsorResponse, sponsorHeaders } from './usageLedger';
 
 export class PixverseQuotaError extends Error {
@@ -18,13 +18,23 @@ import { resizeImageFileToDataUrl } from './pngCardParser';
 
 export interface IdleLoopState {
   gameId: string;
-  phase: 'idle' | 'art' | 'generating' | 'ready' | 'failed' | 'quota';
+  phase: 'idle' | 'art' | 'backdrop' | 'composite' | 'generating' | 'ready' | 'failed' | 'quota';
   message?: string;
   videoUrl?: string;
 }
 
+export interface ComicGenState {
+  gameId: string;
+  pendingActs: number[];
+  completedActs: number[];
+  failedActs: number[];
+}
+
 const activeJobs = new Map<string, Promise<string>>();
 const activeArtJobs = new Map<string, Promise<{ imageUrl: string; visualPrompt: string }>>();
+const activeComicPanelJobs = new Map<string, Promise<{ imageUrl: string; visualPrompt: string }>>();
+const activeBackdropJobs = new Map<string, Promise<{ imageUrl: string; backdropPrompt: string }>>();
+const activeFusionJobs = new Map<string, Promise<string>>();
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -55,10 +65,9 @@ export function applyKeyArtToGame(
   const nextLocations = game.locations.map((loc, idx) =>
     idx === 0 || !loc.backdropUrl ? { ...loc, backdropUrl: imageUrl } : loc
   );
-  const nextComic = (game.comicIntro || []).map((panel) => ({
-    ...panel,
-    image: imageUrl,
-  }));
+  const nextComic = (game.comicIntro || []).map((panel) =>
+    panel.imageGenerated ? panel : { ...panel, image: imageUrl }
+  );
   return {
     ...game,
     portraitUrl: imageUrl,
@@ -425,7 +434,7 @@ export function generateKeyArtFromVisualPrompt(
 export function runIdleLoopJob(
   game: GamePackage,
   apiConfig: ApiConfig,
-  opts?: { force?: boolean }
+  opts?: { force?: boolean; sourceImageUrl?: string }
 ): Promise<string> {
   if (!opts?.force) {
     const existing = activeJobs.get(game.id);
@@ -499,3 +508,416 @@ export function runIdleLoopJob(
   return promise;
 }
 
+
+// ==================== Opening Scene Backdrop & Character-in-Scene Fusion ====================
+
+export function isSceneBackdropCandidate(game: GamePackage): boolean {
+  if (game.sourceKind === 'showcase') return false;
+  if (game.sourceKind !== 'png') return false;
+  const loc0 = game.locations?.[0];
+  if (!loc0) return false;
+  return !loc0.backdropGenerated;
+}
+
+export function buildSceneBackdropPrompt(loc: LocationDef, game: GamePackage): string {
+  const base = (loc.backdropPrompt || '').trim();
+  if (base.length >= 16) {
+    return [
+      base,
+      'Vertical 9:16 2D anime / semi-realistic painterly background illustration.',
+      'Strictly EMPTY environment with NO people, NO characters, NO portraits in the foreground.',
+      'Locked static camera, warm cinematic lighting, rich authentic era and cultural details, NO text, NO watermark.',
+    ]
+      .join(' ')
+      .slice(0, 780);
+  }
+  const desc = [loc.name, loc.description, loc.atmosphere].filter(Boolean).join(', ');
+  return [
+    `Vertical 9:16 2D anime / semi-realistic painterly background illustration of "${desc || 'story scene'}" for "${game.title}".`,
+    'Strictly EMPTY scene background with NO people, NO characters, NO foreground figures.',
+    'Authentic architectural and interior details, natural atmospheric lighting, locked static tripod camera, NO text, NO watermark.',
+  ]
+    .join(' ')
+    .slice(0, 780);
+}
+
+/**
+ * Update ONLY locations[locIndex].backdropUrl (and game.backdropUrl if locIndex === 0).
+ * NEVER overwrites game.portraitUrl, game.coverUrl, or game.cast[0].bustUrl!
+ */
+export function applySceneBackdropToGame(
+  game: GamePackage,
+  locIndex: number,
+  imageUrl: string,
+  backdropPrompt?: string
+): GamePackage {
+  if (!game.locations || locIndex < 0 || locIndex >= game.locations.length) return game;
+  const nextLocations = game.locations.map((loc, idx) =>
+    idx === locIndex
+      ? {
+          ...loc,
+          backdropUrl: imageUrl,
+          backdropGenerated: true,
+          ...(backdropPrompt !== undefined ? { backdropPrompt } : {}),
+        }
+      : loc
+  );
+  return {
+    ...game,
+    ...(locIndex === 0 ? { backdropUrl: imageUrl } : {}),
+    locations: nextLocations,
+  };
+}
+
+/**
+ * Generate a dedicated 9:16 empty scene backdrop for locations[locIndex] via PixVerse v6
+ * (1-second t2v -> R2 rehost -> verified non-blank keyframe -> permanent R2 JPEG).
+ */
+export function generateSceneBackdrop(
+  game: GamePackage,
+  locIndex: number,
+  apiConfig: ApiConfig,
+  customPrompt?: string,
+  opts?: { force?: boolean }
+): Promise<{ imageUrl: string; backdropPrompt: string }> {
+  const loc = game.locations?.[locIndex];
+  if (!loc) return Promise.reject(new Error(`未找到第 ${locIndex + 1} 个场景`));
+  const effectivePrompt = (customPrompt ?? loc.backdropPrompt ?? '').trim();
+  const key = `${game.id}::loc-${locIndex}::${effectivePrompt.slice(0, 60)}`;
+  if (!opts?.force) {
+    const existing = activeBackdropJobs.get(key);
+    if (existing) return existing;
+  }
+
+  const promise = (async () => {
+    const base = apiConfig.sponsorProxyUrl.replace(/\/+$/, '');
+    if (!base) throw new Error('未配置 PixVerse 代理地址');
+    const fullPrompt = buildSceneBackdropPrompt(
+      { ...loc, backdropPrompt: effectivePrompt || loc.backdropPrompt },
+      game
+    );
+    const resp = await fetch(`${base}/api/pixverse`, {
+      method: 'POST',
+      headers: sponsorHeaders({
+        'Content-Type': 'application/json',
+        'X-C2G-Source': 'web-backdrop',
+        'X-C2G-Game-Id': game.id,
+      }),
+      body: JSON.stringify({
+        mode: 't2v',
+        kind: 'image',
+        model: 'v6',
+        duration: 1,
+        quality: '720p',
+        aspect_ratio: '9:16',
+        prompt: fullPrompt,
+        source: 'web-backdrop',
+        gameId: game.id,
+      }),
+    });
+    await inspectSponsorResponse(resp);
+    if (resp.status === 402) throw new PixverseQuotaError();
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      throw new Error(`开场场景背景提交失败（${resp.status}）${errText ? '：' + errText.slice(0, 120) : ''}`);
+    }
+    const submitted = (await resp.json()) as {
+      ErrCode?: number;
+      ErrMsg?: string;
+      Resp?: { video_id?: number | string };
+      video_id?: number | string;
+    };
+    if (submitted.ErrCode && submitted.ErrCode !== 0) {
+      throw new Error(submitted.ErrMsg || `PixVerse 返回错误码 ${submitted.ErrCode}`);
+    }
+    const videoId = String(submitted.Resp?.video_id ?? submitted.video_id ?? '').trim();
+    if (!videoId) throw new Error('PixVerse 未返回场景背景任务 ID');
+
+    const rawVideoUrl = await pollPixverseVideo(base, videoId, 150_000);
+    const r2VideoUrl = await rehostPixverseUrlToR2(
+      rawVideoUrl,
+      apiConfig,
+      game.id,
+      `scene-loc-${locIndex + 1}-seed.mp4`
+    );
+    const frameBlob = await extractCrispFrameFromVideoUrl(r2VideoUrl);
+    const imageUrl = await uploadImageBlobToR2(
+      frameBlob,
+      `scene-loc-${locIndex + 1}.jpg`,
+      apiConfig,
+      game.id
+    );
+    return { imageUrl, backdropPrompt: effectivePrompt || fullPrompt };
+  })().finally(() => {
+    activeBackdropJobs.delete(key);
+  });
+
+  activeBackdropJobs.set(key, promise);
+  return promise;
+}
+
+/**
+ * Separate the character from their original PNG card background and cleanly place them
+ * into the generated opening scene backdrop using PixVerse v6 multi-image fusion (1s -> crisp R2 JPEG).
+ * Preserves the character's exact 2D anime face, eyes, hair, and outfit while eliminating the card's original background.
+ */
+export function fuseCharacterIntoScene(
+  game: GamePackage,
+  portraitUrl: string,
+  backdropUrl: string,
+  apiConfig: ApiConfig,
+  opts?: { force?: boolean }
+): Promise<string> {
+  const key = `${game.id}::fusion::${backdropUrl.slice(-32)}`;
+  if (!opts?.force) {
+    const existing = activeFusionJobs.get(key);
+    if (existing) return existing;
+  }
+
+  const promise = (async () => {
+    const base = apiConfig.sponsorProxyUrl.replace(/\/+$/, '');
+    if (!base) throw new Error('未配置 PixVerse 代理地址');
+
+    let subjectB64 = '';
+    try {
+      subjectB64 = await portraitToJpegBase64(portraitUrl);
+    } catch (err) {
+      if (err instanceof BlankPortraitError) throw err;
+    }
+
+    const bodyPayload: Record<string, unknown> = {
+      mode: 'fusion',
+      kind: 'image',
+      model: 'v6',
+      duration: 1,
+      quality: '720p',
+      aspect_ratio: '9:16',
+      prompt: [
+        'Place @character cleanly inside @scene as the background.',
+        'Keep the exact 2D anime face, eyes, hair, and outfit of @character completely identical to the reference, completely removing the original background of @character so @character stands naturally inside @scene with matching environmental lighting.',
+        'Centered waist-up visual-novel character framing, static locked-off tripod camera, zero zoom, zero pan, 2D anime semi-realistic illustration style, no text, no watermark.',
+      ].join(' '),
+      source: 'web-fusion',
+      gameId: game.id,
+      background_image_url: backdropUrl,
+    };
+    if (subjectB64) {
+      bodyPayload.subject_image_base64 = subjectB64;
+    } else if (/^https?:\/\//i.test(portraitUrl)) {
+      bodyPayload.subject_image_url = portraitUrl;
+    } else {
+      throw new BlankPortraitError('角色立绘无法解码，已阻止场景融合');
+    }
+
+    const resp = await fetch(`${base}/api/pixverse`, {
+      method: 'POST',
+      headers: sponsorHeaders({
+        'Content-Type': 'application/json',
+        'X-C2G-Source': 'web-fusion',
+        'X-C2G-Game-Id': game.id,
+      }),
+      body: JSON.stringify(bodyPayload),
+    });
+    await inspectSponsorResponse(resp);
+    if (resp.status === 402) throw new PixverseQuotaError();
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      throw new Error(`角色与场景融合失败（${resp.status}）${errText ? '：' + errText.slice(0, 120) : ''}`);
+    }
+    const submitted = (await resp.json()) as {
+      ErrCode?: number;
+      ErrMsg?: string;
+      Resp?: { video_id?: number | string };
+      video_id?: number | string;
+    };
+    if (submitted.ErrCode && submitted.ErrCode !== 0) {
+      throw new Error(submitted.ErrMsg || `PixVerse 返回错误码 ${submitted.ErrCode}`);
+    }
+    const videoId = String(submitted.Resp?.video_id ?? submitted.video_id ?? '').trim();
+    if (!videoId) throw new Error('PixVerse 未返回场景融合任务 ID');
+
+    const rawVideoUrl = await pollPixverseVideo(base, videoId, 150_000);
+    const r2VideoUrl = await rehostPixverseUrlToR2(rawVideoUrl, apiConfig, game.id, 'stage-fusion-seed.mp4');
+    const frameBlob = await extractCrispFrameFromVideoUrl(r2VideoUrl);
+    return await uploadImageBlobToR2(frameBlob, 'stage-composite.jpg', apiConfig, game.id);
+  })().finally(() => {
+    activeFusionJobs.delete(key);
+  });
+
+  activeFusionJobs.set(key, promise);
+  return promise;
+}
+
+// ==================== Per-Act Opening Comic Scene Illustrations ====================
+
+export function isComicSceneCandidate(game: GamePackage): boolean {
+  if (game.sourceKind === 'showcase') return false;
+  if (!game.comicIntro || game.comicIntro.length === 0) return false;
+  return game.comicIntro.some((p) => !p.imageGenerated && Boolean((p.visualPrompt || p.caption || '').trim()));
+}
+
+export function buildComicPanelPrompt(panel: ComicPanel, game: GamePackage, actIndex: number): string {
+  const base =
+    (panel.visualPrompt || '').trim() ||
+    `4:3 cinematic 2D anime semi-realistic story scene illustration for "${game.title}": ${panel.title}. ${panel.caption}`;
+  const shotHint =
+    actIndex === 0
+      ? 'Wide atmospheric establishing scene.'
+      : actIndex === 1
+        ? 'Expressive medium narrative scene.'
+        : 'Dramatic emotional story beat scene.';
+  return [
+    base,
+    shotHint,
+    '4:3 horizontal cinematic visual-novel storyboard illustration, high-craft 2D anime / semi-realistic painterly art style.',
+    'Faithful environmental storytelling matching the specific act setting, characters, age, props, and mood; NOT a generic repeated character portrait mugshot.',
+    'Locked static camera, crisp composition, rich lighting and depth.',
+    'Strictly NO text, NO speech bubbles, NO subtitles, NO watermark, NO UI frames, NO Western live-action stock photo look.',
+  ]
+    .join(' ')
+    .slice(0, 780);
+}
+
+/**
+ * Update ONLY a single comicIntro panel's scene illustration.
+ * NEVER overwrites game.portraitUrl, game.coverUrl, game.backdropUrl, or game.cast!
+ */
+export function applyComicPanelImageToGame(
+  game: GamePackage,
+  actIndex: number,
+  imageUrl: string,
+  visualPrompt?: string
+): GamePackage {
+  if (!game.comicIntro || actIndex < 0 || actIndex >= game.comicIntro.length) return game;
+  const nextComic = game.comicIntro.map((panel, idx) =>
+    idx === actIndex
+      ? {
+          ...panel,
+          image: imageUrl,
+          imageGenerated: true,
+          ...(visualPrompt !== undefined ? { visualPrompt } : {}),
+        }
+      : panel
+  );
+  return {
+    ...game,
+    comicIntro: nextComic,
+  };
+}
+
+/**
+ * Generate a dedicated 4:3 scene illustration for one opening comic act via PixVerse v6
+ * (1-second t2v -> R2 rehost -> verified non-blank keyframe extraction -> permanent R2 JPEG).
+ */
+export function generateComicPanelImage(
+  game: GamePackage,
+  actIndex: number,
+  apiConfig: ApiConfig,
+  customPrompt?: string,
+  opts?: { force?: boolean }
+): Promise<{ imageUrl: string; visualPrompt: string }> {
+  const panel = game.comicIntro?.[actIndex];
+  if (!panel) return Promise.reject(new Error(`未找到第 ${actIndex + 1} 幕漫画数据`));
+  const effectivePrompt = (customPrompt ?? panel.visualPrompt ?? '').trim();
+  const key = `${game.id}::act-${actIndex}::${effectivePrompt.slice(0, 60)}`;
+  if (!opts?.force) {
+    const existing = activeComicPanelJobs.get(key);
+    if (existing) return existing;
+  }
+
+  const promise = (async () => {
+    const base = apiConfig.sponsorProxyUrl.replace(/\/+$/, '');
+    if (!base) throw new Error('未配置 PixVerse 代理地址');
+
+    const fullPrompt = buildComicPanelPrompt(
+      { ...panel, visualPrompt: effectivePrompt || panel.visualPrompt },
+      game,
+      actIndex
+    );
+    const resp = await fetch(`${base}/api/pixverse`, {
+      method: 'POST',
+      headers: sponsorHeaders({
+        'Content-Type': 'application/json',
+        'X-C2G-Source': 'web-comic',
+        'X-C2G-Game-Id': game.id,
+      }),
+      body: JSON.stringify({
+        mode: 't2v',
+        kind: 'image',
+        model: 'v6',
+        duration: 1,
+        quality: '720p',
+        aspect_ratio: '4:3',
+        prompt: fullPrompt,
+        source: 'web-comic',
+        gameId: game.id,
+      }),
+    });
+    await inspectSponsorResponse(resp);
+    if (resp.status === 402) throw new PixverseQuotaError();
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      throw new Error(`第 ${actIndex + 1} 幕场景提交失败（${resp.status}）${errText ? '：' + errText.slice(0, 120) : ''}`);
+    }
+    const submitted = (await resp.json()) as {
+      ErrCode?: number;
+      ErrMsg?: string;
+      Resp?: { video_id?: number | string };
+      video_id?: number | string;
+    };
+    if (submitted.ErrCode && submitted.ErrCode !== 0) {
+      throw new Error(submitted.ErrMsg || `PixVerse 返回错误码 ${submitted.ErrCode}`);
+    }
+    const videoId = String(submitted.Resp?.video_id ?? submitted.video_id ?? '').trim();
+    if (!videoId) throw new Error('PixVerse 未返回分幕任务 ID');
+
+    const rawVideoUrl = await pollPixverseVideo(base, videoId, 150_000);
+    const r2VideoUrl = await rehostPixverseUrlToR2(
+      rawVideoUrl,
+      apiConfig,
+      game.id,
+      `comic-act-${actIndex + 1}-seed.mp4`
+    );
+    const frameBlob = await extractCrispFrameFromVideoUrl(r2VideoUrl);
+    const imageUrl = await uploadImageBlobToR2(
+      frameBlob,
+      `comic-act-${actIndex + 1}.jpg`,
+      apiConfig,
+      game.id
+    );
+    return { imageUrl, visualPrompt: effectivePrompt || fullPrompt };
+  })().finally(() => {
+    activeComicPanelJobs.delete(key);
+  });
+
+  activeComicPanelJobs.set(key, promise);
+  return promise;
+}
+
+/**
+ * Generate dedicated 4:3 scene illustrations for all ungenerated comicIntro acts in parallel,
+ * invoking onPanelReady as each act completes.
+ */
+export async function generateComicActImages(
+  game: GamePackage,
+  apiConfig: ApiConfig,
+  onPanelReady: (actIndex: number, imageUrl: string, visualPrompt: string) => void | Promise<void>,
+  onPanelError?: (actIndex: number, err: unknown) => void
+): Promise<void> {
+  const panels = game.comicIntro || [];
+  const targets = panels
+    .map((p, idx) => ({ p, idx }))
+    .filter(({ p }) => !p.imageGenerated && Boolean((p.visualPrompt || p.caption || '').trim()));
+  if (targets.length === 0) return;
+
+  await Promise.allSettled(
+    targets.map(async ({ idx }) => {
+      try {
+        const res = await generateComicPanelImage(game, idx, apiConfig);
+        await onPanelReady(idx, res.imageUrl, res.visualPrompt);
+      } catch (err) {
+        onPanelError?.(idx, err);
+      }
+    })
+  );
+}

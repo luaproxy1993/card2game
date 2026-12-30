@@ -1161,8 +1161,42 @@ export async function onRequest(context) {
     const duration = model === 'v6' ? Math.min(Math.max(1, rawDur), 10) : rawDur === 8 ? 8 : 5;
     const aspectRatio = ALLOWED_ASPECT_RATIOS.has(payload.aspect_ratio) ? payload.aspect_ratio : '16:9';
 
+    const modeRaw = String(payload.mode || '').toLowerCase();
+    const isFusion = modeRaw === 'fusion';
+    const toSafeImgId = (id) =>
+      typeof id === 'number'
+        ? id
+        : /^\d+$/.test(String(id || '')) && Number.isSafeInteger(Number(id))
+          ? Number(id)
+          : id;
+
     let imgId = payload.img_id || null;
-    if (!imgId && (payload.image_base64 || payload.image_url)) {
+    let subjectImgId = payload.subject_img_id || null;
+    let backgroundImgId = payload.background_img_id || null;
+
+    if (isFusion) {
+      const subB64 = payload.subject_image_base64 || payload.image_base64;
+      const subUrl = payload.subject_image_url || payload.image_url;
+      const bgB64 = payload.background_image_base64;
+      const bgUrl = payload.background_image_url;
+      if ((!subjectImgId && !subB64 && !subUrl) || (!backgroundImgId && !bgB64 && !bgUrl)) {
+        return jsonResponse({ error: 'fusion requires both subject and background images' }, 400);
+      }
+      try {
+        const [subRes, bgRes] = await Promise.all([
+          subjectImgId
+            ? Promise.resolve(subjectImgId)
+            : uploadImageToPixverse(env, { imageBase64: subB64, imageUrl: subUrl }),
+          backgroundImgId
+            ? Promise.resolve(backgroundImgId)
+            : uploadImageToPixverse(env, { imageBase64: bgB64, imageUrl: bgUrl }),
+        ]);
+        subjectImgId = subRes;
+        backgroundImgId = bgRes;
+      } catch (err) {
+        return jsonResponse({ error: err.message || 'Fusion image upload failed' }, 400);
+      }
+    } else if (!imgId && (payload.image_base64 || payload.image_url)) {
       try {
         imgId = await uploadImageToPixverse(env, {
           imageBase64: payload.image_base64,
@@ -1173,62 +1207,72 @@ export async function onRequest(context) {
       }
     }
 
-    const isI2V = Boolean(imgId);
-    const modeRaw = String(payload.mode || '').toLowerCase();
+    const isI2V = !isFusion && Boolean(imgId);
     const wantsLoop =
-      payload.loop === true ||
-      payload.loop === 'true' ||
-      modeRaw === 'transition' ||
-      modeRaw === 'loop' ||
-      Boolean(payload.last_frame_img);
+      !isFusion &&
+      (payload.loop === true ||
+        payload.loop === 'true' ||
+        modeRaw === 'transition' ||
+        modeRaw === 'loop' ||
+        Boolean(payload.last_frame_img));
     const requiresImage =
       wantsLoop || modeRaw === 'i2v' || modeRaw === 'idle' || modeRaw === 'image_to_video';
     const isLoop = wantsLoop && isI2V;
     if (requiresImage && !isI2V) {
       return jsonResponse({ error: 'idle/loop/i2v requires a valid source image (refusing t2v fallback)' }, 400);
     }
-    const safeImgId =
-      typeof imgId === 'number'
-        ? imgId
-        : /^\d+$/.test(String(imgId || '')) && Number.isSafeInteger(Number(imgId))
-          ? Number(imgId)
-          : imgId;
+    const safeImgId = toSafeImgId(imgId);
 
     // Seamless idle loop: first and last keyframe are the SAME uploaded image,
     // so the clip starts and ends on the identical portrait (locked framing).
     const loopModel = ALLOWED_PIXVERSE_TRANSITION_MODELS.has(payload.model) ? payload.model : 'v6';
-    const endpoint = isLoop
-      ? 'https://app-api.pixverse.ai/openapi/v2/video/transition/generate'
-      : isI2V
-        ? 'https://app-api.pixverse.ai/openapi/v2/video/img/generate'
-        : env.PIXVERSE_ENDPOINT || 'https://app-api.pixverse.ai/openapi/v2/video/text/generate';
+    const fusionModel = ALLOWED_PIXVERSE_MODELS.has(payload.model) && payload.model !== 'v3.5' ? payload.model : 'v6';
+    const endpoint = isFusion
+      ? 'https://app-api.pixverse.ai/openapi/v2/video/fusion/generate'
+      : isLoop
+        ? 'https://app-api.pixverse.ai/openapi/v2/video/transition/generate'
+        : isI2V
+          ? 'https://app-api.pixverse.ai/openapi/v2/video/img/generate'
+          : env.PIXVERSE_ENDPOINT || 'https://app-api.pixverse.ai/openapi/v2/video/text/generate';
 
-    const upstreamBody = isLoop
+    const upstreamBody = isFusion
       ? {
-          first_frame_img: safeImgId,
-          last_frame_img: safeImgId,
-          prompt,
+          model: fusionModel,
           duration,
-          model: loopModel,
           quality,
-          generate_audio_switch: false,
+          aspect_ratio: aspectRatio,
+          prompt,
+          image_references: [
+            { type: 'subject', img_id: toSafeImgId(subjectImgId), ref_name: 'character' },
+            { type: 'background', img_id: toSafeImgId(backgroundImgId), ref_name: 'scene' },
+          ],
         }
-      : isI2V
+      : isLoop
         ? {
-            img_id: safeImgId,
+            first_frame_img: safeImgId,
+            last_frame_img: safeImgId,
             prompt,
             duration,
-            model,
+            model: loopModel,
             quality,
-            motion_mode: payload.motion_mode === 'fast' ? 'fast' : 'normal',
+            generate_audio_switch: false,
           }
-        : {
-            prompt,
-            aspect_ratio: aspectRatio,
-            duration,
-            model,
-            quality,
-          };
+        : isI2V
+          ? {
+              img_id: safeImgId,
+              prompt,
+              duration,
+              model,
+              quality,
+              motion_mode: payload.motion_mode === 'fast' ? 'fast' : 'normal',
+            }
+          : {
+              prompt,
+              aspect_ratio: aspectRatio,
+              duration,
+              model,
+              quality,
+            };
 
     const upstream = await fetch(endpoint, {
       method: 'POST',
@@ -1263,7 +1307,7 @@ export async function onRequest(context) {
       pushRecent(billed, {
         ts: Date.now(),
         service: 'pixverse',
-        kind: isImage ? 'image' : isLoop ? 'loop' : isI2V ? 'i2v' : 't2v',
+        kind: isImage ? 'image' : isFusion ? 'fusion' : isLoop ? 'loop' : isI2V ? 'i2v' : 't2v',
         source: attr.source,
         ...(attr.gameId ? { gameId: attr.gameId } : {}),
         costUsd: unitCost,

@@ -16,9 +16,13 @@ import { buildStandaloneHtml } from '../lib/htmlExporter';
 import { resizeImageFileToDataUrl } from '../lib/pngCardParser';
 import { updateGameInCloud } from '../lib/cloudSync';
 import {
+  applyComicPanelImageToGame,
   applyKeyArtToGame,
+  applySceneBackdropToGame,
   canUsePixverse,
+  generateComicPanelImage,
   generateKeyArtFromVisualPrompt,
+  generateSceneBackdrop,
   runIdleLoopJob,
   uploadCustomVisualToR2,
 } from '../lib/pixverseIdle';
@@ -59,7 +63,11 @@ export const StudioInspectorView: React.FC<Props> = ({
   const [visualBusy, setVisualBusy] = useState<'art' | 'loop' | 'upload' | null>(null);
   const [visualStatus, setVisualStatus] = useState<string | null>(null);
   const [visualErr, setVisualErr] = useState<string | null>(null);
+  const [comicActBusy, setComicActBusy] = useState<number | null>(null);
+  const [backdropBusy, setBackdropBusy] = useState<boolean>(false);
   const customImgInputRef = React.useRef<HTMLInputElement | null>(null);
+  const comicFileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const comicUploadTargetRef = React.useRef<number>(0);
 
   const persistVisualDraft = async (updated: GamePackage, successToast: string) => {
     setDraft(updated);
@@ -153,6 +161,83 @@ export const StudioInspectorView: React.FC<Props> = ({
       setVisualStatus(null);
     } finally {
       setVisualBusy(null);
+    }
+  };
+
+
+  const handleRegenerateComicAct = async (actIndex: number) => {
+    if (comicActBusy !== null || visualBusy) return;
+    if (!canUsePixverse(apiConfig)) {
+      setVisualErr('重绘分幕漫画需要开启「作者请客」PixVerse 代理，请在右上角 API 设置中启用。');
+      return;
+    }
+    const panel = draft.comicIntro?.[actIndex];
+    if (!panel) return;
+    setVisualErr(null);
+    setComicActBusy(actIndex);
+    setVisualStatus(`正在按第 ${actIndex + 1} 幕提示词重绘 4:3 分镜场景并托管至 R2…`);
+    try {
+      const { imageUrl, visualPrompt } = await generateComicPanelImage(
+        draft,
+        actIndex,
+        apiConfig,
+        panel.visualPrompt,
+        { force: true }
+      );
+      const updated = applyComicPanelImageToGame(draft, actIndex, imageUrl, visualPrompt);
+      await persistVisualDraft(updated, `第 ${actIndex + 1} 幕漫画分镜已重绘`);
+      setVisualStatus(`第 ${actIndex + 1} 幕分镜场景已更新并同步云端（舞台主角立绘保持不变）。`);
+    } catch (e) {
+      setVisualErr(e instanceof Error ? e.message : `第 ${actIndex + 1} 幕分镜重绘失败`);
+      setVisualStatus(null);
+    } finally {
+      setComicActBusy(null);
+    }
+  };
+
+  const handleUploadComicActImage = async (actIndex: number, file?: File) => {
+    if (!file || comicActBusy !== null || visualBusy) return;
+    setVisualErr(null);
+    setComicActBusy(actIndex);
+    setVisualStatus(`正在上传第 ${actIndex + 1} 幕自定义分镜图至 R2…`);
+    try {
+      const imageUrl = await uploadCustomVisualToR2(file, apiConfig, draft.id);
+      const updated = applyComicPanelImageToGame(draft, actIndex, imageUrl);
+      await persistVisualDraft(updated, `第 ${actIndex + 1} 幕分镜已换图`);
+      setVisualStatus(`第 ${actIndex + 1} 幕分镜已替换为自定义图片。`);
+    } catch (e) {
+      setVisualErr(e instanceof Error ? e.message : `第 ${actIndex + 1} 幕图片上传失败`);
+      setVisualStatus(null);
+    } finally {
+      setComicActBusy(null);
+    }
+  };
+
+  const handleRegenerateOpeningBackdrop = async () => {
+    if (backdropBusy || visualBusy || !draft.locations?.[0]) return;
+    if (!canUsePixverse(apiConfig)) {
+      setVisualErr('重绘开场场景背景需要开启「作者请客」PixVerse 代理。');
+      return;
+    }
+    setVisualErr(null);
+    setBackdropBusy(true);
+    setVisualStatus(`正在重绘开场场景「${draft.locations[0].name}」的 9:16 空镜背景…`);
+    try {
+      const { imageUrl, backdropPrompt } = await generateSceneBackdrop(
+        draft,
+        0,
+        apiConfig,
+        draft.locations[0].backdropPrompt,
+        { force: true }
+      );
+      const updated = applySceneBackdropToGame(draft, 0, imageUrl, backdropPrompt);
+      await persistVisualDraft(updated, '开场场景背景已重绘');
+      setVisualStatus('开场场景背景已更新（主角原卡立绘保持不变）。如需更新融合动效可再点「重新生成动态循环」。');
+    } catch (e) {
+      setVisualErr(e instanceof Error ? e.message : '开场场景背景重绘失败');
+      setVisualStatus(null);
+    } finally {
+      setBackdropBusy(false);
     }
   };
 
@@ -719,8 +804,162 @@ export const StudioInspectorView: React.FC<Props> = ({
                   <p style={{ marginTop: 12, fontSize: 12, opacity: 0.72, lineHeight: 1.6 }}>
                     说明：「一键重绘画面」和「上传 / 替换自定义图片」都会自动同步更新舞台立绘、作品封面与三幕式开场漫画，并保存到云端短链；随后点击「重新生成动态循环」即可用 PixVerse v6 首尾同帧技术生成固定机位无缝动效。
                   </p>
+
+                  <input
+                    ref={comicFileInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    hidden
+                    onChange={(e) => {
+                      void handleUploadComicActImage(comicUploadTargetRef.current, e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
                 </div>
               </div>
+
+              {draft.locations?.[0] && (
+                <div style={{ marginTop: 22, paddingTop: 18, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+                  <div className="inspector-sec-head" style={{ marginBottom: 12 }}>
+                    <h3 style={{ margin: 0, fontSize: 15 }}>开场场景背景（角色与场景拆分 · {draft.locations[0].name}）</h3>
+                    <button
+                      type="button"
+                      className="btn secondary"
+                      disabled={backdropBusy || Boolean(visualBusy)}
+                      onClick={() => void handleRegenerateOpeningBackdrop()}
+                    >
+                      {backdropBusy ? '正在重绘场景背景…' : '重绘开场场景背景'}
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', gap: 14, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+                    {draft.locations[0].backdropUrl && (
+                      <img
+                        src={draft.locations[0].backdropUrl}
+                        alt={draft.locations[0].name}
+                        style={{
+                          width: 96,
+                          aspectRatio: '9 / 16',
+                          objectFit: 'cover',
+                          borderRadius: 8,
+                          border: '1px solid rgba(217,164,65,0.28)',
+                          flex: '0 0 auto',
+                        }}
+                      />
+                    )}
+                    <div className="ins-field" style={{ flex: '1 1 240px', marginBottom: 0 }}>
+                      <label>场景空镜提示词（Backdrop Prompt · 9:16 仅环境无前景人物）</label>
+                      <textarea
+                        rows={3}
+                        value={draft.locations[0].backdropPrompt || ''}
+                        placeholder="Vertical 9:16 2D anime background illustration of an empty sunlit Chinese high school classroom..."
+                        onChange={(e) =>
+                          updateDraft((p) => ({
+                            ...p,
+                            locations: p.locations.map((loc, idx) =>
+                              idx === 0 ? { ...loc, backdropPrompt: e.target.value } : loc
+                            ),
+                          }))
+                        }
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {draft.comicIntro && draft.comicIntro.length > 0 && (
+                <div style={{ marginTop: 22, paddingTop: 18, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+                  <div className="inspector-sec-head" style={{ marginBottom: 12 }}>
+                    <h3 style={{ margin: 0, fontSize: 15 }}>三幕开场漫画分镜（每幕独立场景图 · 不覆盖主角立绘）</h3>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 14 }}>
+                    {draft.comicIntro.map((panel, idx) => (
+                      <div
+                        key={idx}
+                        style={{
+                          padding: 12,
+                          borderRadius: 12,
+                          background: 'rgba(255,255,255,0.03)',
+                          border: '1px solid rgba(217,164,65,0.22)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 8,
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                          <strong style={{ fontSize: 13, color: '#ffda9e' }}>
+                            ACT {idx + 1} · {panel.title}
+                          </strong>
+                          <span style={{ fontSize: 11, opacity: 0.72 }}>
+                            {panel.imageGenerated ? '已生成分镜' : '占位图'}
+                          </span>
+                        </div>
+                        <div
+                          style={{
+                            width: '100%',
+                            aspectRatio: '4 / 3',
+                            borderRadius: 8,
+                            overflow: 'hidden',
+                            background: '#12131a',
+                            border: '1px solid rgba(255,255,255,0.08)',
+                          }}
+                        >
+                          {panel.image ? (
+                            <img
+                              src={panel.image}
+                              alt={panel.title}
+                              style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                            />
+                          ) : (
+                            <div style={{ width: '100%', height: '100%', display: 'grid', placeItems: 'center', fontSize: 12, opacity: 0.6 }}>
+                              暂无分镜图
+                            </div>
+                          )}
+                        </div>
+                        <div style={{ fontSize: 12, opacity: 0.78, lineHeight: 1.45 }}>
+                          {panel.caption.slice(0, 72)}{panel.caption.length > 72 ? '…' : ''}
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={panel.visualPrompt || ''}
+                          placeholder="输入该幕 4:3 场景分镜英文提示词…"
+                          style={{ fontSize: 12 }}
+                          onChange={(e) =>
+                            updateDraft((p) => ({
+                              ...p,
+                              comicIntro: (p.comicIntro || []).map((cp, ci) =>
+                                ci === idx ? { ...cp, visualPrompt: e.target.value } : cp
+                              ),
+                            }))
+                          }
+                        />
+                        <div style={{ display: 'flex', gap: 8 }}>
+                          <button
+                            type="button"
+                            className="btn primary"
+                            style={{ flex: 1, padding: '6px 10px', fontSize: 12 }}
+                            disabled={comicActBusy !== null || Boolean(visualBusy)}
+                            onClick={() => void handleRegenerateComicAct(idx)}
+                          >
+                            {comicActBusy === idx ? '重绘中…' : '重绘此幕'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn secondary"
+                            style={{ padding: '6px 10px', fontSize: 12 }}
+                            disabled={comicActBusy !== null || Boolean(visualBusy)}
+                            onClick={() => {
+                              comicUploadTargetRef.current = idx;
+                              comicFileInputRef.current?.click();
+                            }}
+                          >
+                            换图
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </section>
           )}
 

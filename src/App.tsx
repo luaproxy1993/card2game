@@ -14,13 +14,21 @@ import { StudioInspectorView } from './components/StudioInspectorView';
 import { fetchGameFromCloud, updateGameInCloud } from './lib/cloudSync';
 import { runGameTurn } from './lib/engine';
 import {
+  applyComicPanelImageToGame,
   applyKeyArtToGame,
+  applySceneBackdropToGame,
   canUsePixverse,
+  fuseCharacterIntoScene,
+  generateComicActImages,
   generateKeyArtFromVisualPrompt,
+  generateSceneBackdrop,
+  isComicSceneCandidate,
   isIdleLoopCandidate,
   isKeyArtCandidate,
+  isSceneBackdropCandidate,
   PixverseQuotaError,
   runIdleLoopJob,
+  type ComicGenState,
   type IdleLoopState,
 } from './lib/pixverseIdle';
 import { buildStandaloneHtml } from './lib/htmlExporter';
@@ -89,10 +97,18 @@ export const App: React.FC = () => {
 
   const [turnBusy, setTurnBusy] = useState(false);
   const [idleLoopByGame, setIdleLoopByGame] = useState<Record<string, IdleLoopState>>({});
+  const [comicGenByGame, setComicGenByGame] = useState<Record<string, ComicGenState>>({});
   const runningLoopGamesRef = useRef<Set<string>>(new Set());
+  const runningComicGamesRef = useRef<Set<string>>(new Set());
+  const persistQueueRef = useRef<Map<string, Promise<void>>>(new Map());
   const idleLoopState = activeGame ? idleLoopByGame[activeGame.id] || null : null;
+  const comicGenState = activeGame ? comicGenByGame[activeGame.id] || null : null;
   const pixverseBusy = Boolean(
-    idleLoopState && (idleLoopState.phase === 'art' || idleLoopState.phase === 'generating')
+    idleLoopState &&
+      (idleLoopState.phase === 'art' ||
+        idleLoopState.phase === 'backdrop' ||
+        idleLoopState.phase === 'composite' ||
+        idleLoopState.phase === 'generating')
   );
   const setGameIdleLoopState = useCallback((gameId: string, state: IdleLoopState) => {
     setIdleLoopByGame((prev) => ({ ...prev, [gameId]: state }));
@@ -314,14 +330,59 @@ export const App: React.FC = () => {
     }
     setActiveGame(opened);
     setView('play');
-    if (!opened.pixverseVideoUrl && opened.sourceKind !== 'showcase') {
-      // A background PixVerse loop may have finished after this copy was created.
+    if (opened.sourceKind !== 'showcase') {
+      // Background PixVerse comic scenes, backdrop, composite, or loop may have finished after this copy was created.
       void getWork(opened.id).then((work) => {
-        const url = work?.game?.pixverseVideoUrl;
-        if (!url || activeGameRef.current?.id !== opened.id || activeGameRef.current.pixverseVideoUrl) return;
-        const next = { ...activeGameRef.current, pixverseVideoUrl: url, pixverseVideoKind: work?.game?.pixverseVideoKind };
-        activeGameRef.current = next;
-        setActiveGame(next);
+        const wg = work?.game;
+        if (!wg || activeGameRef.current?.id !== opened.id) return;
+        const live = activeGameRef.current;
+        let changed = false;
+        const next: GamePackage = { ...live };
+        if (wg.pixverseVideoUrl && !live.pixverseVideoUrl) {
+          next.pixverseVideoUrl = wg.pixverseVideoUrl;
+          next.pixverseVideoKind = wg.pixverseVideoKind;
+          next.pixverseLocationId = wg.pixverseLocationId;
+          changed = true;
+        }
+        if (wg.stageCompositeUrl && !live.stageCompositeUrl) {
+          next.stageCompositeUrl = wg.stageCompositeUrl;
+          changed = true;
+        }
+        if (wg.locations?.length && live.locations?.length) {
+          const mergedLocs = live.locations.map((loc, idx) => {
+            const wLoc = wg.locations[idx];
+            if (wLoc?.backdropGenerated && !loc.backdropGenerated && wLoc.backdropUrl) {
+              changed = true;
+              return { ...loc, backdropUrl: wLoc.backdropUrl, backdropGenerated: true };
+            }
+            return loc;
+          });
+          if (changed) {
+            next.locations = mergedLocs;
+            if (mergedLocs[0]?.backdropGenerated && mergedLocs[0]?.backdropUrl) {
+              next.backdropUrl = mergedLocs[0].backdropUrl;
+            }
+          }
+        }
+        if (wg.comicIntro?.length && live.comicIntro?.length) {
+          let comicChanged = false;
+          const mergedComic = live.comicIntro.map((p, idx) => {
+            const wp = wg.comicIntro?.[idx];
+            if (wp?.imageGenerated && !p.imageGenerated && wp.image) {
+              comicChanged = true;
+              return { ...p, image: wp.image, imageGenerated: true, visualPrompt: wp.visualPrompt || p.visualPrompt };
+            }
+            return p;
+          });
+          if (comicChanged) {
+            next.comicIntro = mergedComic;
+            changed = true;
+          }
+        }
+        if (changed) {
+          activeGameRef.current = next;
+          setActiveGame(next);
+        }
       });
     }
     void touchWork(g.id, { lastPlayedAt: Date.now() }).then(() => listWorks().then(setWorks));
@@ -461,32 +522,112 @@ export const App: React.FC = () => {
     notify(`已切换到角色：${c.name}`);
   };
 
-  const persistGameVisualUpdate = async (
+  const persistGameVisualUpdate = (
     gameId: string,
     updater: (g: GamePackage) => GamePackage
-  ) => {
+  ): Promise<void> => {
     if (activeGameRef.current?.id === gameId) {
       const next = updater(activeGameRef.current);
       activeGameRef.current = next;
       setActiveGame(next);
     }
+    const prev = persistQueueRef.current.get(gameId) || Promise.resolve();
+    const task = prev
+      .catch(() => {})
+      .then(async () => {
+        try {
+          const work = await getWork(gameId);
+          if (work) {
+            await putWork(updater(work.game));
+            setWorks(await listWorks());
+          }
+          const save = await getPlaySave(gameId);
+          if (save?.snapshot) {
+            await putPlaySaveState({ ...save, snapshot: updater(save.snapshot) });
+          }
+          if (work?.cloudId && work.editToken) {
+            const cfg = apiConfigRef.current;
+            const remote = await fetchGameFromCloud(work.cloudId, cfg);
+            await updateGameInCloud(work.cloudId, work.editToken, updater(remote || work.game), cfg);
+          }
+        } catch {
+          // Local state already updated; persistence failures are non-blocking.
+        }
+      });
+    persistQueueRef.current.set(gameId, task);
+    return task;
+  };
+
+  const startComicScenes = async (game: GamePackage, force = false) => {
+    const cfg = apiConfigRef.current;
+    if (!canUsePixverse(cfg)) return;
+    if (game.sourceKind === 'showcase' && !force) return;
+    if (!isComicSceneCandidate(game)) return;
+    if (runningComicGamesRef.current.has(game.id)) return;
+
+    const pending = (game.comicIntro || [])
+      .map((p, idx) => ({ p, idx }))
+      .filter(({ p }) => !p.imageGenerated && Boolean((p.visualPrompt || p.caption || '').trim()))
+      .map(({ idx }) => idx);
+    if (pending.length === 0) return;
+
+    runningComicGamesRef.current.add(game.id);
+    setComicGenByGame((prev) => ({
+      ...prev,
+      [game.id]: {
+        gameId: game.id,
+        pendingActs: pending,
+        completedActs: [],
+        failedActs: [],
+      },
+    }));
+
     try {
-      const work = await getWork(gameId);
-      if (work) {
-        await putWork(updater(work.game));
-        setWorks(await listWorks());
-      }
-      const save = await getPlaySave(gameId);
-      if (save?.snapshot) {
-        await putPlaySaveState({ ...save, snapshot: updater(save.snapshot) });
-      }
-      if (work?.cloudId && work.editToken) {
-        const cfg = apiConfigRef.current;
-        const remote = await fetchGameFromCloud(work.cloudId, cfg);
-        await updateGameInCloud(work.cloudId, work.editToken, updater(remote || work.game), cfg);
-      }
-    } catch {
-      // Local state already updated; persistence failures are non-blocking.
+      await generateComicActImages(
+        game,
+        cfg,
+        async (actIndex, imageUrl, visualPrompt) => {
+          setComicGenByGame((prev) => {
+            const cur = prev[game.id] || {
+              gameId: game.id,
+              pendingActs: [],
+              completedActs: [],
+              failedActs: [],
+            };
+            return {
+              ...prev,
+              [game.id]: {
+                ...cur,
+                pendingActs: cur.pendingActs.filter((i) => i !== actIndex),
+                completedActs: [...cur.completedActs.filter((i) => i !== actIndex), actIndex],
+              },
+            };
+          });
+          await persistGameVisualUpdate(game.id, (g) =>
+            applyComicPanelImageToGame(g, actIndex, imageUrl, visualPrompt)
+          );
+        },
+        (actIndex) => {
+          setComicGenByGame((prev) => {
+            const cur = prev[game.id] || {
+              gameId: game.id,
+              pendingActs: [],
+              completedActs: [],
+              failedActs: [],
+            };
+            return {
+              ...prev,
+              [game.id]: {
+                ...cur,
+                pendingActs: cur.pendingActs.filter((i) => i !== actIndex),
+                failedActs: [...cur.failedActs.filter((i) => i !== actIndex), actIndex],
+              },
+            };
+          });
+        }
+      );
+    } finally {
+      runningComicGamesRef.current.delete(game.id);
     }
   };
 
@@ -497,8 +638,9 @@ export const App: React.FC = () => {
       return;
     }
     const needsArt = isKeyArtCandidate(game);
+    const needsBackdrop = isSceneBackdropCandidate(game);
     const needsLoop = isIdleLoopCandidate(game);
-    if (!force && !needsArt && !needsLoop) return;
+    if (!force && !needsArt && !needsBackdrop && !needsLoop) return;
     if (game.sourceKind === 'showcase' && !force) return;
 
     if (runningLoopGamesRef.current.has(game.id)) return;
@@ -515,9 +657,60 @@ export const App: React.FC = () => {
         if (force) notify('这部作品没有有效立绘，无法生成动态循环');
         return;
       }
+
+      // Character-vs-Scene Split for PNG cards:
+      // 1) Generate dedicated opening scene backdrop (locations[0].backdropUrl)
+      // 2) Fuse PNG character cleanly into that scene (removing original card background)
+      // 3) Run locked-camera transition loop on the fused character-in-scene keyframe
+      if (workingGame.sourceKind === 'png' && workingGame.locations?.[0]) {
+        if (!workingGame.locations[0].backdropGenerated || force) {
+          setGameIdleLoopState(game.id, { gameId: game.id, phase: 'backdrop' });
+          const { imageUrl: bgUrl, backdropPrompt } = await generateSceneBackdrop(
+            workingGame,
+            0,
+            cfg,
+            undefined,
+            { force }
+          );
+          workingGame = applySceneBackdropToGame(workingGame, 0, bgUrl, backdropPrompt);
+          await persistGameVisualUpdate(game.id, (g) =>
+            applySceneBackdropToGame(g, 0, bgUrl, backdropPrompt)
+          );
+        }
+        const openingBg = workingGame.locations[0].backdropUrl;
+        if (openingBg && workingGame.locations[0].backdropGenerated && (!workingGame.stageCompositeUrl || force)) {
+          setGameIdleLoopState(game.id, { gameId: game.id, phase: 'composite' });
+          const compositeUrl = await fuseCharacterIntoScene(
+            workingGame,
+            workingGame.portraitUrl,
+            openingBg,
+            cfg,
+            { force }
+          );
+          const locId = workingGame.locations[0].id;
+          workingGame = {
+            ...workingGame,
+            stageCompositeUrl: compositeUrl,
+            pixverseLocationId: locId,
+          };
+          await persistGameVisualUpdate(game.id, (g) => ({
+            ...g,
+            stageCompositeUrl: compositeUrl,
+            pixverseLocationId: locId,
+          }));
+        }
+      }
+
       setGameIdleLoopState(game.id, { gameId: game.id, phase: 'generating' });
-      const url = await runIdleLoopJob(workingGame, cfg, { force });
-      const patch = { pixverseVideoUrl: url, pixverseVideoKind: 'full' as const };
+      const loopSource = workingGame.stageCompositeUrl || workingGame.portraitUrl;
+      const url = await runIdleLoopJob(workingGame, cfg, { force, sourceImageUrl: loopSource });
+      const patch = {
+        pixverseVideoUrl: url,
+        pixverseVideoKind: 'full' as const,
+        ...(workingGame.stageCompositeUrl && workingGame.locations?.[0]?.id
+          ? { pixverseLocationId: workingGame.locations[0].id }
+          : {}),
+      };
       await persistGameVisualUpdate(game.id, (g) => ({ ...g, ...patch }));
       setGameIdleLoopState(game.id, { gameId: game.id, phase: 'ready', videoUrl: url });
     } catch (err) {
@@ -537,10 +730,17 @@ export const App: React.FC = () => {
     await startIdleLoop(activeGame, true);
   };
 
-  // Resume / start auto key-art + idle loop when a user-created game is opened in play.
+  // Resume / start auto key-art + backdrop/fusion + idle loop + per-act comic scenes when opened in play.
   useEffect(() => {
     if (view !== 'play' || !activeGame) return;
-    if (!isIdleLoopCandidate(activeGame) && !isKeyArtCandidate(activeGame)) return;
+    if (
+      isComicSceneCandidate(activeGame) &&
+      !runningComicGamesRef.current.has(activeGame.id) &&
+      !comicGenByGame[activeGame.id]
+    ) {
+      void startComicScenes(activeGame, false);
+    }
+    if (!isIdleLoopCandidate(activeGame) && !isKeyArtCandidate(activeGame) && !isSceneBackdropCandidate(activeGame)) return;
     if (idleLoopState?.gameId === activeGame.id && idleLoopState.phase !== 'idle') return;
     void startIdleLoop(activeGame, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -640,7 +840,8 @@ export const App: React.FC = () => {
             setUserGames(upsertUserGame(g));
             void putWork(g, { origin: 'created', ...(cloud ? { cloudId: cloud.id, editToken: cloud.editToken } : {}) }).then(setWorks);
             if (!cloud) return;
-            // Start the PixVerse idle loop right after creation, while the result card is shown.
+            // Start per-act comic scene art + PixVerse stage backdrop/fusion/idle loop right after creation.
+            void startComicScenes({ ...g }, false);
             void startIdleLoop({ ...g }, false);
           }}
           onOpenPlay={handlePlayGame}
@@ -713,6 +914,7 @@ export const App: React.FC = () => {
           busy={turnBusy}
           pixverseBusy={pixverseBusy}
           idleLoopState={idleLoopState}
+          comicGenState={comicGenState}
           recentDeltas={recentDeltas}
           deltaToasts={deltaToasts}
           onBack={() => setView(returnViewRef.current === 'play' || returnViewRef.current === 'studio' ? 'works' : returnViewRef.current)}

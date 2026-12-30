@@ -43,6 +43,10 @@ export interface LocationDef {
   description: string;
   atmosphere: string;
   backdropUrl?: string;
+  /** English empty-scene background prompt for this location (no foreground characters). */
+  backdropPrompt?: string;
+  /** True once a dedicated scene backdrop has been generated or uploaded for this location. */
+  backdropGenerated?: boolean;
   /** Scene idle loop video, played over the still backdrop. */
   idleLoopUrl?: string;
   /** Optional 3D Gaussian Splatting scene URL (.spz / .splat / .ply). */
@@ -69,6 +73,10 @@ export interface ComicPanel {
   caption: string;
   image?: string;
   framing?: 'wide' | 'mid' | 'close';
+  /** Concrete English scene illustration prompt depicting this act's narrative beat. */
+  visualPrompt?: string;
+  /** True once a dedicated scene illustration has been generated or uploaded for this act. */
+  imageGenerated?: boolean;
 }
 
 export interface LogEntry {
@@ -113,8 +121,12 @@ export interface GamePackage {
   log: LogEntry[];
   comicIntro?: ComicPanel[];
   pixverseVideoUrl?: string;
-  /** 'full' = opaque full-frame PixVerse i2v loop of the uploaded card image. */
+  /** 'full' = opaque full-frame PixVerse loop; 'bust' = foreground character loop. */
   pixverseVideoKind?: 'full' | 'bust';
+  /** Location ID that pixverseVideoUrl belongs to (when character was fused into opening scene). */
+  pixverseLocationId?: string;
+  /** R2 URL of the character-in-scene composite still used as poster/keyframe for the opening stage loop. */
+  stageCompositeUrl?: string;
   /** Faithful English visual prompt for generating/regenerating key art. */
   visualPrompt?: string;
   createdAt: number;

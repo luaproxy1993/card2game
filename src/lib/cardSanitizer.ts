@@ -266,11 +266,37 @@ export function buildThreeActsFromOpening(
   const framings: Array<'wide' | 'mid' | 'close'> = ['wide', 'mid', 'close'];
   const safeTitle = (title || charName || '开场').slice(0, 14);
 
-  return [0, 1, 2].map((i) => ({
-    act: i + 1,
-    title: `${safeTitle} · ${labels[i]}`,
-    caption: clipText(beats[i] || beats[0] || safeTitle, 110),
-    image: image || '',
-    framing: framings[i],
-  }));
+  return [0, 1, 2].map((i) => {
+    const actTitle = `${safeTitle} · ${labels[i]}`;
+    const actCaption = clipText(beats[i] || beats[0] || safeTitle, 110);
+    return {
+      act: i + 1,
+      title: actTitle,
+      caption: actCaption,
+      image: image || '',
+      framing: framings[i],
+      visualPrompt: buildFallbackComicVisualPrompt(safeTitle, actTitle, actCaption, i),
+      imageGenerated: false,
+    };
+  });
+}
+
+export function buildFallbackComicVisualPrompt(
+  storyTitle: string,
+  actTitle: string,
+  caption: string,
+  actIndex: number
+): string {
+  const shot =
+    actIndex === 0
+      ? 'cinematic wide establishing shot'
+      : actIndex === 1
+        ? 'atmospheric medium narrative scene shot'
+        : 'dramatic story turning-point scene shot';
+  const cleanCaption = (caption || '').replace(/\s+/g, ' ').trim().slice(0, 110);
+  return [
+    `4:3 2D anime semi-realistic story scene illustration for "${storyTitle || '故事'}", ${shot}.`,
+    `Act beat: ${actTitle}. Scene depiction: ${cleanCaption}.`,
+    'Faithfully illustrate the actual physical setting, characters, age, lighting, props, and mood described in this beat; NOT a plain repeated character portrait mugshot. Rich environmental storytelling, cinematic lighting, no text, no watermark.',
+  ].join(' ');
 }

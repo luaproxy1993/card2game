@@ -33,13 +33,14 @@ import type { SplatOrbitTarget } from './SplatStage';
 const SplatStage = lazy(() => import('./SplatStage'));
 const SPLAT_PREF_KEY = 'c2g:3dgs-enabled';
 import type { GamePackage, HudThemeId, LogEntry, StatDeltaToast } from '../types';
-import type { IdleLoopState } from '../lib/pixverseIdle';
+import type { ComicGenState, IdleLoopState } from '../lib/pixverseIdle';
 
 interface Props {
   game: GamePackage;
   busy: boolean;
   pixverseBusy: boolean;
   idleLoopState?: IdleLoopState | null;
+  comicGenState?: ComicGenState | null;
   recentDeltas: Record<string, number>;
   deltaToasts: StatDeltaToast[];
   onBack: () => void;
@@ -65,6 +66,7 @@ export const PlayView: React.FC<Props> = ({
   busy,
   pixverseBusy,
   idleLoopState,
+  comicGenState,
   deltaToasts,
   onBack,
   onAction,
@@ -145,11 +147,18 @@ export const PlayView: React.FC<Props> = ({
       return next;
     });
   }, []);
+  const matchesLoopLocation =
+    !game.pixverseLocationId || !currentLoc?.id || game.pixverseLocationId === currentLoc.id;
   const fullFrameLoop =
-    game.pixverseVideoUrl && (game.pixverseVideoKind === 'full' || game.sourceKind !== 'showcase')
+    game.pixverseVideoUrl &&
+    (game.pixverseVideoKind === 'full' || game.sourceKind !== 'showcase') &&
+    matchesLoopLocation
       ? game.pixverseVideoUrl
       : '';
-  const bustLoopUrl = game.pixverseVideoUrl && !fullFrameLoop ? game.pixverseVideoUrl : '';
+  const bustLoopUrl =
+    game.pixverseVideoUrl && !fullFrameLoop && matchesLoopLocation ? game.pixverseVideoUrl : '';
+  const stageCompositeStill =
+    !fullFrameLoop && game.stageCompositeUrl && matchesLoopLocation ? game.stageCompositeUrl : '';
   const sbsUrl =
     !game.pixverseVideoUrl && activeCast?.idleLoopUrl ? activeCast.idleLoopUrl : '';
   const idlePill =
@@ -455,6 +464,14 @@ export const PlayView: React.FC<Props> = ({
           </Suspense>
         )}
 
+        {stageCompositeStill && (
+          <img
+            className="play-bg-media play-pixverse-full"
+            src={stageCompositeStill}
+            alt={activeCast?.name || game.characterName}
+          />
+        )}
+
         {/* Full-frame PixVerse idle loop generated from an uploaded character card */}
         {fullFrameLoop && (
           <video
@@ -462,7 +479,7 @@ export const PlayView: React.FC<Props> = ({
             ref={pixverseVideoRef}
             className="play-bg-media play-pixverse-full"
             src={fullFrameLoop}
-            poster={bustUrl || undefined}
+            poster={game.stageCompositeUrl || bustUrl || undefined}
             autoPlay
             loop
             muted
@@ -479,9 +496,13 @@ export const PlayView: React.FC<Props> = ({
           <div className={`play-idle-pill ${idlePill.phase}`} role="status" aria-live="polite">
             {idlePill.phase === 'art'
               ? '正在按原作设定绘制主视觉…'
-              : idlePill.phase === 'generating'
-                ? 'PixVerse 固定机位动态循环生成中…'
-                : idlePill.message || 'PixVerse 动态循环暂未生成，保留静态立绘'}
+              : idlePill.phase === 'backdrop'
+                ? '正在绘制开场场景背景…'
+                : idlePill.phase === 'composite'
+                  ? '正在将主角融入开场场景…'
+                  : idlePill.phase === 'generating'
+                    ? 'PixVerse 固定机位动态循环生成中…'
+                    : idlePill.message || 'PixVerse 动态循环暂未生成，保留静态立绘'}
           </div>
         )}
 
@@ -499,7 +520,7 @@ export const PlayView: React.FC<Props> = ({
             />
           ) : (
             <>
-              {bustUrl && !fullFrameLoop && (
+              {bustUrl && !fullFrameLoop && !stageCompositeStill && (
                 <img
                   ref={bustRef}
                   className="play-bust bust-transparent"
@@ -1219,7 +1240,8 @@ export const PlayView: React.FC<Props> = ({
                     if (comicImgSrc) {
                       return (
                         <img
-                          className={`play-comic-img framing-${panel.framing || 'mid'}`}
+                          key={comicImgSrc}
+                          className={`play-comic-img ${panel.imageGenerated ? 'is-scene' : `framing-${panel.framing || 'mid'}`}`}
                           src={comicImgSrc}
                           alt={panel.title}
                           onError={(e) => {
@@ -1248,6 +1270,12 @@ export const PlayView: React.FC<Props> = ({
                   <span className="play-comic-act-pill">
                     ACT {comicIdx + 1} / {comicPanels.length}
                   </span>
+                  {!panel.imageGenerated && comicGenState?.pendingActs?.includes(comicIdx) && (
+                    <span className="play-comic-gen-badge" aria-live="polite">
+                      <span className="play-comic-gen-dot" />
+                      正在绘制分幕场景…
+                    </span>
+                  )}
                   <div className="play-comic-dots">
                     {comicPanels.map((_, idx) => (
                       <span
