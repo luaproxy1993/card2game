@@ -578,12 +578,10 @@ export const StudioInspectorView: React.FC<Props> = ({
               <div className="inspector-two-col">
                 <div className="inspector-col">
                   <div
-                    className="preview-stage"
                     style={{
                       aspectRatio: '9 / 16',
-                      maxHeight: 420,
                       width: '100%',
-                      maxWidth: 250,
+                      maxWidth: 220,
                       margin: '0 auto',
                       position: 'relative',
                       overflow: 'hidden',
