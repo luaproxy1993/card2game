@@ -445,17 +445,19 @@ export function runIdleLoopJob(
     const base = apiConfig.sponsorProxyUrl.replace(/\/+$/, '');
     if (!base) throw new Error('未配置 PixVerse 代理地址');
 
-    const isHttpPortrait = /^https?:\/\//i.test(game.portraitUrl);
+    const sourceImg = opts?.sourceImageUrl || game.stageCompositeUrl || game.portraitUrl;
+    if (!sourceImg) throw new Error('当前作品没有可用的动态循环源图');
+    const isHttpPortrait = /^https?:\/\//i.test(sourceImg);
     let imagePayload: { image_url?: string; image_base64?: string };
     try {
-      const imageBase64 = await portraitToJpegBase64(game.portraitUrl);
+      const imageBase64 = await portraitToJpegBase64(sourceImg);
       imagePayload = { image_base64: imageBase64 };
     } catch (err) {
       if (err instanceof BlankPortraitError) {
         throw err;
       }
       if (isHttpPortrait) {
-        imagePayload = { image_url: game.portraitUrl };
+        imagePayload = { image_url: sourceImg };
       } else {
         throw err instanceof Error ? err : new Error('立绘编码失败');
       }
@@ -694,7 +696,7 @@ export function fuseCharacterIntoScene(
       aspect_ratio: '9:16',
       prompt: [
         'Place @character cleanly inside @scene as the background.',
-        'Keep the exact 2D anime face, eyes, hair, and outfit of @character completely identical to the reference, completely removing the original background of @character so @character stands naturally inside @scene with matching environmental lighting.',
+        'Keep the exact 2D anime face, exact eye color, expression, hair, and outfit of @character completely identical to the reference without altering eye color or facial features, completely removing the original background of @character so @character stands naturally inside @scene with matching environmental lighting.',
         'Centered waist-up visual-novel character framing, static locked-off tripod camera, zero zoom, zero pan, 2D anime semi-realistic illustration style, no text, no watermark.',
       ].join(' '),
       source: 'web-fusion',
