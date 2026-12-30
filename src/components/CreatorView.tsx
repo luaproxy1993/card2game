@@ -347,7 +347,7 @@ export const CreatorView: React.FC<Props> = ({
       const len = (raw.description.length + raw.personality.length + raw.scenario.length);
       return {
         raw,
-        summary: `${/\.(txt|md)$/i.test(file.name) ? '文本设定' : /\.jpe?g$/i.test(file.name) ? 'JPEG 图片' : /\.webp$/i.test(file.name) ? 'WebP 图片' : raw.sourceKind === 'png' ? 'PNG 角色卡' : 'JSON 角色卡'}「${raw.name}」· ${raw.portraitDataUrl ? '含立绘' : '无图'} · ${len} 字设定`,
+        summary: `${/\.docx$/i.test(file.name) ? 'Word 文档设定' : /\.(txt|md)$/i.test(file.name) ? '文本设定' : /\.jpe?g$/i.test(file.name) ? 'JPEG 图片' : /\.webp$/i.test(file.name) ? 'WebP 图片' : raw.sourceKind === 'png' ? 'PNG 角色卡' : 'JSON 角色卡'}「${raw.name}」· ${raw.portraitDataUrl ? '含立绘' : '无图'} · ${len} 字设定`,
       };
     }, { fileName: file.name });
   };
@@ -425,7 +425,7 @@ export const CreatorView: React.FC<Props> = ({
           <div className="drop-wrap">
             <h1 className="headline">把角色卡拖进来</h1>
             <p className="sub">
-              手机或电脑上传一张 SillyTavern PNG / JSON 角色卡，或粘贴小红书文游指令，跑完直接拿到「游玩链接」和「线上后台修改页」。
+              手机或电脑上传 PNG / JSON 角色卡，或直接拖入 .docx / .txt / .md 小红书文游文档，一键生成带画面与动效的「游玩链接」和「线上后台修改页」。
             </p>
 
             {portraitNotice && (
@@ -632,7 +632,7 @@ export const CreatorView: React.FC<Props> = ({
                   <input
                     ref={inputRef}
                     type="file"
-                    accept=".png,.json,.txt,.md,.jpg,.jpeg,.webp,image/png,application/json,text/plain,text/markdown,image/jpeg,image/webp"
+                    accept=".png,.json,.docx,.txt,.md,.jpg,.jpeg,.webp,image/png,application/json,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown,image/jpeg,image/webp"
                     hidden
                     onChange={(e) => {
                       handleFile(e.target.files?.[0]);
@@ -643,9 +643,9 @@ export const CreatorView: React.FC<Props> = ({
                     {busy ? '…' : '+'}
                   </div>
                   <div className="drop-title">
-                    {busy ? '正在编译角色卡…' : '拖入或从手机相册选择角色卡'}
+                    {busy ? '正在编译角色卡 / 文档…' : '拖入角色卡或 .docx 小红书文游文档'}
                   </div>
-                  <div className="drop-hint">支持 PNG / JSON 角色卡、TXT / Markdown 设定，以及 JPG / WebP 图片</div>
+                  <div className="drop-hint">支持 PNG / JSON 角色卡、.docx / .txt / .md 小红书文游指令（纯文游自动补图并加动效）</div>
                 </div>
 
                 <button

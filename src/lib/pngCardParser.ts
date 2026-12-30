@@ -1,5 +1,6 @@
 import type { GamePackage, ImportedCardRaw } from '../types';
 import { extractRawFromPromptText } from './compiler';
+import { cleanDocxTitle, extractTextFromDocxFile } from './docxParser';
 
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 
@@ -600,6 +601,23 @@ export async function parseUploadedCardFile(file: File): Promise<ImportedCardRaw
       throw new Error('JSON 角色卡格式有误，无法解析，请检查文件内容或重新导出后上传。');
     }
     return normalizeCardObject(parsed, 'json');
+  }
+
+  if (
+    lower.endsWith('.docx') ||
+    file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  ) {
+    const text = await withParserTimeout(
+      extractTextFromDocxFile(file),
+      15000,
+      '解析 .docx 文档超时，请检查文件后重试'
+    );
+    const raw = extractRawFromPromptText(text);
+    const fileTitle = cleanDocxTitle(file.name);
+    if (!raw.name || raw.name === '未命名角色' || raw.name === '主角' || raw.name.length > 24) {
+      raw.name = fileTitle;
+    }
+    return raw;
   }
 
   if (/\.(txt|md)$/i.test(lower) || (!/\.(png|jpe?g|webp)$/i.test(lower) && (file.type === 'text/plain' || file.type === 'text/markdown'))) {

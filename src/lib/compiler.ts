@@ -288,10 +288,39 @@ export function compileCardLocally(
       },
     ],
     createdAt: Date.now(),
+    visualPrompt: buildFallbackVisualPrompt(
+      raw.name && raw.name.trim() ? raw.name.trim() : charName,
+      locations[0]?.name || '',
+      charName,
+      raw.tags[0] || modeLabel + '主角',
+      [raw.scenario, raw.description, narration].filter(Boolean).join(' ')
+    ),
     sourceKind: raw.sourceKind,
     cardSource: originalCardFields(raw),
     ...(raw.metadataMissing ? { metadataMissing: true } : {}),
   };
+}
+
+function buildFallbackVisualPrompt(
+  title: string,
+  locName: string,
+  charName: string,
+  charRole: string,
+  snippet: string
+): string {
+  const cleanTitle = (title || '故事场景').trim();
+  const cleanLoc = (locName || '核心场景').trim();
+  const cleanChar = (charName || '').trim();
+  const cleanRole = (charRole || '').trim();
+  const hint = (snippet || '').replace(/\s+/g, ' ').slice(0, 120);
+  const parts = [
+    `Vertical 9:16 2D anime / semi-realistic painterly key art faithful to "${cleanTitle}"`,
+    `Setting: ${cleanLoc}`,
+    cleanChar && cleanChar !== '旁白' ? `Featured atmosphere/character: ${cleanChar}${cleanRole ? ' (' + cleanRole + ')' : ''}` : '',
+    hint ? `Original mood & cultural cues: ${hint}` : '',
+    'Warm cinematic lighting, rich authentic era and regional details, static composition, zero text or watermark.',
+  ].filter(Boolean);
+  return parts.join('. ');
 }
 
 function parseJsonLoose(text: string): Record<string, unknown> {
@@ -445,6 +474,7 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
   "worldSummary": "60-140字世界观",
   "speechStyle": "20-50字口吻指南",
   "objective": "15-36字当前目标",
+  "visualPrompt": "45-85词英文画面提示词（9:16竖屏，严格还原原作的时代背景、地域文化、核心地点与氛围，写明2D动漫/半写实插画画风与光线构图，绝不使用西式随机素材，禁止文字水印）",
   "locations": [{"id":"loc-1","name":"地点名","description":"一句描写","atmosphere":"氛围"}],
   "stats": [{"id":"stat-1","label":"2-4字数值名","value":30,"min":0,"max":100}],
   "choices": [{"id":"c1","label":"短选项1"},{"id":"c2","label":"短选项2"},{"id":"c3","label":"短选项3"}],
@@ -564,6 +594,10 @@ ${!raw.firstMes.trim() ? '  "openingNarration": "120-260字忠实于原设定的
       currentSpeech: openingSpeech,
       choices,
       comicIntro,
+      visualPrompt:
+        typeof parsed.visualPrompt === 'string' && parsed.visualPrompt.trim().length >= 16
+          ? parsed.visualPrompt.trim()
+          : localBase.visualPrompt,
       log: [
         {
           id: `open-${Date.now().toString(36)}`,

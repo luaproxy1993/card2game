@@ -15,6 +15,13 @@ import {
 import { buildStandaloneHtml } from '../lib/htmlExporter';
 import { resizeImageFileToDataUrl } from '../lib/pngCardParser';
 import { updateGameInCloud } from '../lib/cloudSync';
+import {
+  applyKeyArtToGame,
+  canUsePixverse,
+  generateKeyArtFromVisualPrompt,
+  runIdleLoopJob,
+  uploadCustomVisualToR2,
+} from '../lib/pixverseIdle';
 
 interface Props {
   game: GamePackage;
@@ -29,7 +36,7 @@ interface Props {
   onOpenApi: () => void;
 }
 
-type StudioTab = 'overview' | 'persona' | 'scenes' | 'rules' | 'json';
+type StudioTab = 'overview' | 'visuals' | 'persona' | 'scenes' | 'rules' | 'json';
 
 export const StudioInspectorView: React.FC<Props> = ({
   game,
@@ -49,6 +56,105 @@ export const StudioInspectorView: React.FC<Props> = ({
   const [jsonError, setJsonError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [savingCloud, setSavingCloud] = useState(false);
+  const [visualBusy, setVisualBusy] = useState<'art' | 'loop' | 'upload' | null>(null);
+  const [visualStatus, setVisualStatus] = useState<string | null>(null);
+  const [visualErr, setVisualErr] = useState<string | null>(null);
+  const customImgInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  const persistVisualDraft = async (updated: GamePackage, successToast: string) => {
+    setDraft(updated);
+    setJsonText(JSON.stringify(updated, null, 2));
+    setJsonError(null);
+    onSave(updated);
+    if (cloudId && cloudEditToken && apiConfig.sponsorProxyUrl.trim()) {
+      setSavingCloud(true);
+      try {
+        const ok = await updateGameInCloud(cloudId, cloudEditToken, updated, apiConfig);
+        showToast(ok ? `${successToast}（已同步云端短链）` : `${successToast}（已存本地）`);
+      } catch {
+        showToast(`${successToast}（已存本地）`);
+      } finally {
+        setSavingCloud(false);
+      }
+    } else {
+      showToast(successToast);
+    }
+  };
+
+  const handleRegenerateKeyArt = async () => {
+    if (visualBusy) return;
+    if (!canUsePixverse(apiConfig)) {
+      setVisualErr('重绘画面需要开启「作者请客」PixVerse 代理，请在右上角 API 设置中启用。');
+      return;
+    }
+    setVisualErr(null);
+    setVisualBusy('art');
+    setVisualStatus('正在按当前画面提示词通过 PixVerse 重绘 9:16 主视觉并托管到 R2…');
+    try {
+      const { imageUrl, visualPrompt } = await generateKeyArtFromVisualPrompt(
+        draft,
+        apiConfig,
+        draft.visualPrompt,
+        { force: true }
+      );
+      const updated = applyKeyArtToGame(draft, imageUrl, visualPrompt, true);
+      await persistVisualDraft(updated, '主视觉重绘完成');
+      setVisualStatus('主视觉已更新并同步到立绘、封面与三幕开场漫画。可点击「重新生成动态循环」为其加上动效。');
+    } catch (e) {
+      setVisualErr(e instanceof Error ? e.message : '主视觉重绘失败，请重试');
+      setVisualStatus(null);
+    } finally {
+      setVisualBusy(null);
+    }
+  };
+
+  const handleRegenerateLoop = async () => {
+    if (visualBusy) return;
+    if (!canUsePixverse(apiConfig)) {
+      setVisualErr('动态循环需要开启「作者请客」PixVerse 代理，请在右上角 API 设置中启用。');
+      return;
+    }
+    if (!draft.portraitUrl) {
+      setVisualErr('当前还没有主视觉图片，请先点击「一键重绘画面」或上传一张自定义图片。');
+      return;
+    }
+    setVisualErr(null);
+    setVisualBusy('loop');
+    setVisualStatus('正在生成 PixVerse v6 固定机位无缝动态循环（约 25–45 秒）…');
+    try {
+      const videoUrl = await runIdleLoopJob(draft, apiConfig, { force: true });
+      const updated: GamePackage = {
+        ...draft,
+        pixverseVideoUrl: videoUrl,
+        pixverseVideoKind: 'full',
+      };
+      await persistVisualDraft(updated, '动态循环已更新');
+      setVisualStatus('固定机位无缝动态循环已就绪并托管至 R2。');
+    } catch (e) {
+      setVisualErr(e instanceof Error ? e.message : '动态循环生成失败，请重试');
+      setVisualStatus(null);
+    } finally {
+      setVisualBusy(null);
+    }
+  };
+
+  const handleUploadCustomKeyArt = async (file?: File) => {
+    if (!file || visualBusy) return;
+    setVisualErr(null);
+    setVisualBusy('upload');
+    setVisualStatus('正在压缩并上传自定义图片到 R2…');
+    try {
+      const imageUrl = await uploadCustomVisualToR2(file, apiConfig, draft.id);
+      const updated = applyKeyArtToGame(draft, imageUrl, undefined, true);
+      await persistVisualDraft(updated, '已替换为自定义主视觉');
+      setVisualStatus('自定义图片已同步到舞台立绘、封面与三幕开场漫画。');
+    } catch (e) {
+      setVisualErr(e instanceof Error ? e.message : '自定义图片上传失败');
+      setVisualStatus(null);
+    } finally {
+      setVisualBusy(null);
+    }
+  };
 
   const cast0 = draft.cast[0] || {
     id: 'main',
@@ -357,10 +463,11 @@ export const StudioInspectorView: React.FC<Props> = ({
           <div className="inspector-tabs" role="tablist" aria-label="后台结构模块">
             {[
               ['overview', '1. 组成总览'],
-              ['persona', '2. 人设与 AI 提示词'],
-              ['scenes', '3. 场景与资产'],
-              ['rules', '4. 数值、道具与开场'],
-              ['json', '5. 原始蓝图 JSON'],
+              ['visuals', '2. 画面与动效'],
+              ['persona', '3. 人设与 AI 提示词'],
+              ['scenes', '4. 场景与资产'],
+              ['rules', '5. 数值、道具与开场'],
+              ['json', '6. 原始蓝图 JSON'],
             ].map(([key, label]) => (
               <button
                 key={key}
@@ -437,6 +544,9 @@ export const StudioInspectorView: React.FC<Props> = ({
                     </li>
                   </ul>
                   <div className="preview-links">
+                    <button type="button" className="btn primary" onClick={() => setTab('visuals')}>
+                      画面与动效（重绘 / 换图）
+                    </button>
                     <button type="button" className="btn secondary" onClick={() => setTab('persona')}>
                       改人设与提示词
                     </button>
@@ -447,6 +557,170 @@ export const StudioInspectorView: React.FC<Props> = ({
                       看完整 JSON
                     </button>
                   </div>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {tab === 'visuals' && (
+            <section className="inspector-panel">
+              <div className="inspector-sec-head">
+                <h2>画面与动效（主视觉重绘 · 固定机位循环 · 自定义换图）</h2>
+                <span className="arch-metric">
+                  {draft.pixverseVideoUrl
+                    ? 'PixVerse 动态循环已就绪'
+                    : draft.portraitUrl
+                      ? '已有静态主视觉'
+                      : '待生成主视觉'}
+                </span>
+              </div>
+
+              <div className="inspector-two-col">
+                <div className="inspector-col">
+                  <div
+                    className="preview-stage"
+                    style={{
+                      aspectRatio: '9 / 16',
+                      maxHeight: 420,
+                      width: '100%',
+                      maxWidth: 250,
+                      margin: '0 auto',
+                      position: 'relative',
+                      overflow: 'hidden',
+                      borderRadius: 12,
+                      background: 'linear-gradient(160deg, #1b1712 0%, #0d0b09 100%)',
+                      border: '1px solid rgba(217, 164, 65, 0.28)',
+                    }}
+                  >
+                    {draft.pixverseVideoUrl ? (
+                      <video
+                        key={draft.pixverseVideoUrl}
+                        src={draft.pixverseVideoUrl}
+                        poster={draft.portraitUrl || undefined}
+                        autoPlay
+                        loop
+                        muted
+                        playsInline
+                        style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                      />
+                    ) : draft.portraitUrl ? (
+                      <img
+                        src={draft.portraitUrl}
+                        alt={draft.title}
+                        style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                      />
+                    ) : (
+                      <div
+                        style={{
+                          width: '100%',
+                          height: '100%',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          padding: 18,
+                          textAlign: 'center',
+                          color: '#d9c49e',
+                          gap: 8,
+                        }}
+                      >
+                        <strong style={{ fontSize: 16 }}>{draft.title}</strong>
+                        <span style={{ fontSize: 12, opacity: 0.78 }}>
+                          暂无主视觉图片，可点击右侧「一键重绘画面」或上传自定义图片
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="inspector-col">
+                  <div className="ins-field">
+                    <label>画面提示词（Visual Prompt · 控制时代、场景、氛围与插画画风）</label>
+                    <textarea
+                      rows={5}
+                      value={draft.visualPrompt || ''}
+                      placeholder="例如：Vertical 9:16 warm nostalgic Chinese anime illustration of a sunlit September Chinese high school classroom back door..."
+                      onChange={(e) =>
+                        updateDraft((p) => ({ ...p, visualPrompt: e.target.value }))
+                      }
+                    />
+                  </div>
+
+                  <input
+                    ref={customImgInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    hidden
+                    onChange={(e) => {
+                      void handleUploadCustomKeyArt(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 12 }}>
+                    <button
+                      type="button"
+                      className="btn primary"
+                      disabled={Boolean(visualBusy)}
+                      onClick={() => void handleRegenerateKeyArt()}
+                    >
+                      {visualBusy === 'art' ? '正在重绘主视觉…' : '一键重绘画面'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn secondary"
+                      disabled={Boolean(visualBusy) || !draft.portraitUrl}
+                      onClick={() => void handleRegenerateLoop()}
+                    >
+                      {visualBusy === 'loop' ? '正在生成动态循环…' : '重新生成动态循环'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn secondary"
+                      disabled={Boolean(visualBusy)}
+                      onClick={() => customImgInputRef.current?.click()}
+                    >
+                      {visualBusy === 'upload' ? '正在上传图片…' : '上传 / 替换自定义图片'}
+                    </button>
+                  </div>
+
+                  {visualStatus && (
+                    <div
+                      style={{
+                        marginTop: 12,
+                        padding: '10px 12px',
+                        borderRadius: 8,
+                        background: 'rgba(217, 164, 65, 0.1)',
+                        border: '1px solid rgba(217, 164, 65, 0.35)',
+                        fontSize: 13,
+                        lineHeight: 1.5,
+                      }}
+                    >
+                      {visualStatus}
+                    </div>
+                  )}
+
+                  {visualErr && (
+                    <div
+                      role="alert"
+                      style={{
+                        marginTop: 12,
+                        padding: '10px 12px',
+                        borderRadius: 8,
+                        background: 'rgba(220, 68, 55, 0.12)',
+                        border: '1px solid rgba(220, 68, 55, 0.45)',
+                        color: '#ff9b92',
+                        fontSize: 13,
+                        lineHeight: 1.5,
+                      }}
+                    >
+                      {visualErr}
+                    </div>
+                  )}
+
+                  <p style={{ marginTop: 12, fontSize: 12, opacity: 0.72, lineHeight: 1.6 }}>
+                    说明：「一键重绘画面」和「上传 / 替换自定义图片」都会自动同步更新舞台立绘、作品封面与三幕式开场漫画，并保存到云端短链；随后点击「重新生成动态循环」即可用 PixVerse v6 首尾同帧技术生成固定机位无缝动效。
+                  </p>
                 </div>
               </div>
             </section>

@@ -14,8 +14,11 @@ import { StudioInspectorView } from './components/StudioInspectorView';
 import { fetchGameFromCloud, updateGameInCloud } from './lib/cloudSync';
 import { runGameTurn } from './lib/engine';
 import {
+  applyKeyArtToGame,
   canUsePixverse,
+  generateKeyArtFromVisualPrompt,
   isIdleLoopCandidate,
+  isKeyArtCandidate,
   PixverseQuotaError,
   runIdleLoopJob,
   type IdleLoopState,
@@ -445,25 +448,29 @@ export const App: React.FC = () => {
     notify(`已切换到角色：${c.name}`);
   };
 
-  const persistIdleLoop = async (gameId: string, videoUrl: string) => {
-    const patch = { pixverseVideoUrl: videoUrl, pixverseVideoKind: 'full' as const };
+  const persistGameVisualUpdate = async (
+    gameId: string,
+    updater: (g: GamePackage) => GamePackage
+  ) => {
     if (activeGameRef.current?.id === gameId) {
-      const next = { ...activeGameRef.current, ...patch };
+      const next = updater(activeGameRef.current);
       activeGameRef.current = next;
       setActiveGame(next);
     }
     try {
       const work = await getWork(gameId);
       if (work) {
-        await putWork({ ...work.game, ...patch });
+        await putWork(updater(work.game));
         setWorks(await listWorks());
       }
       const save = await getPlaySave(gameId);
-      if (save?.snapshot) await putPlaySaveState({ ...save, snapshot: { ...save.snapshot, ...patch } });
+      if (save?.snapshot) {
+        await putPlaySaveState({ ...save, snapshot: updater(save.snapshot) });
+      }
       if (work?.cloudId && work.editToken) {
         const cfg = apiConfigRef.current;
         const remote = await fetchGameFromCloud(work.cloudId, cfg);
-        await updateGameInCloud(work.cloudId, work.editToken, { ...(remote || work.game), ...patch }, cfg);
+        await updateGameInCloud(work.cloudId, work.editToken, updater(remote || work.game), cfg);
       }
     } catch {
       // Local state already updated; persistence failures are non-blocking.
@@ -473,27 +480,38 @@ export const App: React.FC = () => {
   const startIdleLoop = async (game: GamePackage, force: boolean) => {
     const cfg = apiConfigRef.current;
     if (!canUsePixverse(cfg)) {
-      if (force) notify('动态循环需要「作者请客」代理，请在 API 设置中启用。');
+      if (force) notify('主视觉与动态循环需要「作者请客」代理，请在 API 设置中启用。');
       return;
     }
-    if (!force && !isIdleLoopCandidate(game)) return;
+    const needsArt = isKeyArtCandidate(game);
+    const needsLoop = isIdleLoopCandidate(game);
+    if (!force && !needsArt && !needsLoop) return;
     if (game.sourceKind === 'showcase' && !force) return;
-    if (!game.portraitUrl) {
-      if (force) notify('这部作品没有立绘，无法生成动态循环');
-      return;
-    }
+
     setPixverseBusy(true);
-    setIdleLoopState({ gameId: game.id, phase: 'generating' });
+    let workingGame = game;
     try {
-      const url = await runIdleLoopJob(game, cfg, { force });
-      await persistIdleLoop(game.id, url);
+      if (!workingGame.portraitUrl) {
+        setIdleLoopState({ gameId: game.id, phase: 'art' });
+        const { imageUrl, visualPrompt } = await generateKeyArtFromVisualPrompt(workingGame, cfg, undefined, { force });
+        workingGame = applyKeyArtToGame(workingGame, imageUrl, visualPrompt);
+        await persistGameVisualUpdate(game.id, (g) => applyKeyArtToGame(g, imageUrl, visualPrompt));
+      }
+      if (!workingGame.portraitUrl) {
+        if (force) notify('这部作品没有立绘，无法生成动态循环');
+        return;
+      }
+      setIdleLoopState({ gameId: game.id, phase: 'generating' });
+      const url = await runIdleLoopJob(workingGame, cfg, { force });
+      const patch = { pixverseVideoUrl: url, pixverseVideoKind: 'full' as const };
+      await persistGameVisualUpdate(game.id, (g) => ({ ...g, ...patch }));
       setIdleLoopState({ gameId: game.id, phase: 'ready', videoUrl: url });
     } catch (err) {
       const quota = err instanceof PixverseQuotaError;
       setIdleLoopState({
         gameId: game.id,
         phase: quota ? 'quota' : 'failed',
-        message: err instanceof Error ? err.message : 'PixVerse 动态循环生成失败',
+        message: err instanceof Error ? err.message : 'PixVerse 主视觉或动态循环生成失败',
       });
     } finally {
       setPixverseBusy(false);
@@ -505,14 +523,14 @@ export const App: React.FC = () => {
     await startIdleLoop(activeGame, true);
   };
 
-  // Resume / start the automatic idle loop when a user-created game is opened in play.
+  // Resume / start auto key-art + idle loop when a user-created game is opened in play.
   useEffect(() => {
     if (view !== 'play' || !activeGame) return;
-    if (!isIdleLoopCandidate(activeGame)) return;
+    if (!isIdleLoopCandidate(activeGame) && !isKeyArtCandidate(activeGame)) return;
     if (idleLoopState?.gameId === activeGame.id && idleLoopState.phase !== 'idle') return;
     void startIdleLoop(activeGame, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, activeGame?.id, activeGame?.pixverseVideoUrl]);
+  }, [view, activeGame?.id, activeGame?.portraitUrl, activeGame?.pixverseVideoUrl]);
 
   const downloadSaveFile = (game: GamePackage, save?: PlaySaveState | null) => {
     const { filename, content } = buildSaveFile(game, save);

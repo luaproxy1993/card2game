@@ -477,9 +477,11 @@ export const PlayView: React.FC<Props> = ({
 
         {idlePill && idlePill.phase !== 'ready' && idlePill.phase !== 'idle' && (
           <div className={`play-idle-pill ${idlePill.phase}`} role="status" aria-live="polite">
-            {idlePill.phase === 'generating'
-              ? 'PixVerse 动态循环生成中…'
-              : idlePill.message || 'PixVerse 动态循环暂未生成，保留静态立绘'}
+            {idlePill.phase === 'art'
+              ? '正在按原作设定绘制主视觉…'
+              : idlePill.phase === 'generating'
+                ? 'PixVerse 固定机位动态循环生成中…'
+                : idlePill.message || 'PixVerse 动态循环暂未生成，保留静态立绘'}
           </div>
         )}
 

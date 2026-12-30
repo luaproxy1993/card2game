@@ -115,6 +115,8 @@ export interface GamePackage {
   pixverseVideoUrl?: string;
   /** 'full' = opaque full-frame PixVerse i2v loop of the uploaded card image. */
   pixverseVideoKind?: 'full' | 'bust';
+  /** Faithful English visual prompt for generating/regenerating key art. */
+  visualPrompt?: string;
   createdAt: number;
   sourceKind?: 'showcase' | 'png' | 'json' | 'prompt';
   /** Original imported card fields, kept verbatim for live play. */
