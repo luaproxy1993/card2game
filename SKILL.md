@@ -117,7 +117,7 @@ description: 独立运行的 Card2Game 创作规范：把角色卡、小说片�
 
 - 必填：`title`、`characterName`、`locations`（至少 1 个，建议 2-4 个）。
 - `hudTheme`：`obsidian_gold` · `parchment_ink` · `daylight_glass` · `slate_dossier` · `astral_velvet` · `neon_noir` · `crimson_court` · `market_amber`。
-- 图片和视频请用 https URL，或相对路径。整个 JSON 包必须小于 1.5 MB，不要内嵌大体积 base64。
+- 图片和视频可以用 https URL，也可以直接写本地文件路径（相对 game.json 所在目录，或绝对路径）。`push-game.mjs` 发布时会自动把本地图片、SBS 待机视频、场景循环视频、音频和 3DGS（`.splat` / `.spz` / `.ply`）文件上传到 R2 素材托管，并改写成 `https://card2game.pages.dev/api/assets/...` 链接（单个文件上限 25 MB；加 `--no-upload-assets` 可关闭）。整个 JSON 包发布时必须小于 1.5 MB，不要内嵌大体积 base64（大的 `data:` 图片也会被自动转存到 R2）。
 - `splatUrl` 是可选的 3DGS 场景地址（支持 `.spz` / `.splat` / `.ply`），播放器已实时支持渲染并在 `☰` 菜单提供开关。
 
 ## 3. 中文文案硬性规范
@@ -148,7 +148,8 @@ node scripts/gen-pixverse.mjs --usage                 # 查看当前访客剩余
 node scripts/gen-pixverse.mjs --stats                 # 查看各渠道/作品归因统计
 
 # 发布与管理短链
-node scripts/push-game.mjs game.json                  # 新建，返回 id、editToken、Play 链接
+node scripts/push-game.mjs game.json                  # 新建，返回 id、editToken、Play 链接（自动上传本地素材到 R2）
+node scripts/push-game.mjs game.json --no-upload-assets  # 新建，但不上传本地素材
 node scripts/push-game.mjs game.json --check          # 只校验
 node scripts/push-game.mjs game.json --id ID --token TOKEN     # 原地更新
 node scripts/push-game.mjs --delete --id ID --token TOKEN      # 删除短链

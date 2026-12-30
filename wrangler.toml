@@ -9,11 +9,10 @@ compatibility_date = "2026-01-01"
 binding = "GAMES_KV"
 id = "8494912ff34e4b7fb501c90c43808bf3"
 
-# Optional R2 bucket for large binary assets (portraits, SBS loops, 3DGS .splat/.spz).
-# Enable R2 in Cloudflare Dashboard, create bucket "card2game-assets", and uncomment:
-# [[r2_buckets]]
-# binding = "ASSETS_R2"
-# bucket_name = "card2game-assets"
+# R2 bucket for large binary assets (portraits, SBS loops, scene videos, audio, 3DGS .splat/.spz).
+[[r2_buckets]]
+binding = "ASSETS_R2"
+bucket_name = "card2game-assets"
 
 # Secrets (never commit values):
 #   printf '%s' "$DEEPSEEK_API_KEY" | npx wrangler pages secret put DEEPSEEK_API_KEY --project-name card2game

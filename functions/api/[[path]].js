@@ -13,6 +13,10 @@
  * - GET    /api/games/:id               -> Fetch public GamePackage JSON (strips editToken)
  * - PUT    /api/games/:id               -> Update GamePackage JSON (verifies X-Edit-Token)
  * - DELETE /api/games/:id               -> Delete GamePackage JSON (verifies X-Edit-Token)
+ * - POST   /api/assets                  -> Upload image / video / audio / 3DGS file to R2 (ASSETS_R2), returns public URL + deleteToken
+ * - GET    /api/assets/<key...>         -> Stream asset from R2 (immutable cache, CORS, HTTP Range for iOS <video>)
+ * - HEAD   /api/assets/<key...>         -> Asset metadata
+ * - DELETE /api/assets/<key...>         -> Delete asset (verifies X-Asset-Token returned at upload)
  */
 
 const ALLOWED_MODELS = new Set(['deepseek-chat', 'deepseek-reasoner']);
@@ -26,9 +30,9 @@ const MAX_UPLOAD_IMAGE_BYTES = 8 * 1024 * 1024; // 8 MB
 function corsHeaders() {
   return {
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, X-Edit-Token, X-Client-Id, X-C2G-Source, X-C2G-Game-Id',
-    'Access-Control-Expose-Headers': 'X-C2G-DeepSeek-Remaining, X-C2G-PixVerse-Remaining',
+    'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, X-Edit-Token, X-Client-Id, X-C2G-Source, X-C2G-Game-Id, X-Filename, X-Game-Id, X-Asset-Token, Range',
+    'Access-Control-Expose-Headers': 'X-C2G-DeepSeek-Remaining, X-C2G-PixVerse-Remaining, Content-Range, Accept-Ranges, Content-Length, ETag',
     'Access-Control-Max-Age': '86400',
   };
 }
@@ -455,6 +459,286 @@ async function uploadImageToPixverse(env, { imageBase64, imageUrl }) {
   return imgId;
 }
 
+
+// ---------------------------------------------------------------------------
+// R2 asset hosting (portraits, SBS idle loops, scene videos, audio, 3DGS .splat/.spz/.ply)
+// ---------------------------------------------------------------------------
+const MAX_ASSET_BYTES = 25 * 1024 * 1024; // 25 MB per file
+const DAILY_ASSET_UPLOAD_COUNT = 300; // per IP per day
+const DAILY_ASSET_UPLOAD_BYTES = 1024 * 1024 * 1024; // 1 GB per IP per day
+const ASSET_MIME_BY_EXT = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  avif: 'image/avif',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  m4a: 'audio/mp4',
+  spz: 'application/octet-stream',
+  splat: 'application/octet-stream',
+  ply: 'application/octet-stream',
+  glb: 'model/gltf-binary',
+  gltf: 'model/gltf+json',
+  bin: 'application/octet-stream',
+  json: 'application/json',
+};
+const ASSET_EXT_BY_MIME = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/avif': 'avif',
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'audio/mpeg': 'mp3',
+  'audio/mp3': 'mp3',
+  'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+  'audio/wave': 'wav',
+  'audio/ogg': 'ogg',
+  'audio/mp4': 'm4a',
+  'audio/x-m4a': 'm4a',
+  'model/gltf-binary': 'glb',
+  'model/gltf+json': 'gltf',
+  'application/json': 'json',
+};
+const ASSET_KEY_RE = /^assets\/[a-z0-9_-]{1,48}\/[a-f0-9]{32}\.[a-z0-9]{2,5}$/;
+
+function safeAssetSegment(value) {
+  const s = String(value || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return s || '';
+}
+
+function extOfName(name) {
+  const m = String(name || '').toLowerCase().match(/\.([a-z0-9]{2,5})(?:[?#].*)?$/);
+  return m ? m[1] : '';
+}
+
+function safeDecode(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+async function sha256Hex(buf) {
+  const digest = await crypto.subtle.digest('SHA-256', buf);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function checkAssetQuota(request, env, bytes) {
+  if (!env.GAMES_KV) return { allowed: true };
+  const day = new Date().toISOString().slice(0, 10);
+  const key = `assetquota:${day}:${clientIp(request)}`;
+  let cur = { count: 0, bytes: 0 };
+  try {
+    const raw = await env.GAMES_KV.get(key);
+    if (raw) cur = { ...cur, ...JSON.parse(raw) };
+  } catch {
+    // treat as empty
+  }
+  if (cur.count + 1 > DAILY_ASSET_UPLOAD_COUNT || cur.bytes + bytes > DAILY_ASSET_UPLOAD_BYTES) {
+    return { allowed: false, ...cur };
+  }
+  const next = { count: cur.count + 1, bytes: cur.bytes + bytes };
+  await env.GAMES_KV.put(key, JSON.stringify(next), { expirationTtl: 172800 });
+  return { allowed: true, ...next };
+}
+
+async function handleAssetUpload(request, env, url) {
+  if (!env.ASSETS_R2) return jsonResponse({ error: 'ASSETS_R2 bucket not bound' }, 503);
+  const declared = Number(request.headers.get('Content-Length') || 0);
+  if (declared > MAX_ASSET_BYTES + 64 * 1024) {
+    return jsonResponse({ error: '文件超过 25 MB 限制' }, 413);
+  }
+  const reqType = (request.headers.get('Content-Type') || '').toLowerCase();
+  let buf;
+  let filename = request.headers.get('X-Filename') || '';
+  let fileType = '';
+  let gameId = request.headers.get('X-Game-Id') || request.headers.get('X-C2G-Game-Id') || '';
+  let clientId = request.headers.get('X-Client-Id') || '';
+  try {
+    if (reqType.includes('multipart/form-data')) {
+      const form = await request.formData();
+      const file = form.get('file');
+      if (!file || typeof file === 'string') return jsonResponse({ error: 'multipart field "file" is required' }, 400);
+      buf = await file.arrayBuffer();
+      filename = filename || file.name || '';
+      fileType = file.type || '';
+      gameId = gameId || String(form.get('gameId') || '');
+      clientId = clientId || String(form.get('clientId') || '');
+    } else {
+      buf = await request.arrayBuffer();
+      fileType = reqType.split(';')[0].trim();
+    }
+  } catch {
+    return jsonResponse({ error: 'Could not read upload body' }, 400);
+  }
+  filename = safeDecode(filename);
+  const bytes = buf.byteLength;
+  if (!bytes) return jsonResponse({ error: 'Empty upload' }, 400);
+  if (bytes > MAX_ASSET_BYTES) return jsonResponse({ error: '文件超过 25 MB 限制' }, 413);
+
+  let ext = extOfName(filename);
+  if (!ext && fileType) ext = ASSET_EXT_BY_MIME[fileType] || '';
+  if (!ext || !ASSET_MIME_BY_EXT[ext]) {
+    return jsonResponse(
+      {
+        error: 'Unsupported asset type. Allowed: ' + Object.keys(ASSET_MIME_BY_EXT).join(', '),
+        hint: 'Send X-Filename (or multipart file name) so the extension can be detected.',
+      },
+      415
+    );
+  }
+  // Always serve with the canonical type for the extension (never text/html etc.).
+  const contentType = ASSET_MIME_BY_EXT[ext];
+
+  const quota = await checkAssetQuota(request, env, bytes);
+  if (!quota.allowed) {
+    return jsonResponse({ error: '今日素材上传次数或总量已达上限，请明天再试。' }, 429);
+  }
+
+  const owner = safeAssetSegment(gameId) || safeAssetSegment(clientId) || 'shared';
+  const hash = (await sha256Hex(buf)).slice(0, 32);
+  const key = `assets/${owner}/${hash}.${ext}`;
+  const metaKey = `assetmeta:${key}`;
+
+  let deleteToken = '';
+  const existing = await env.ASSETS_R2.head(key);
+  if (env.GAMES_KV) {
+    const metaRaw = await env.GAMES_KV.get(metaKey);
+    if (metaRaw) {
+      try {
+        deleteToken = JSON.parse(metaRaw).deleteToken || '';
+      } catch {
+        deleteToken = '';
+      }
+    }
+  }
+  if (!deleteToken) deleteToken = randomCode(24);
+  if (!existing) {
+    await env.ASSETS_R2.put(key, buf, {
+      httpMetadata: { contentType, cacheControl: 'public, max-age=31536000, immutable' },
+      customMetadata: { uploadedAt: String(Date.now()) },
+    });
+  }
+  if (env.GAMES_KV) {
+    await env.GAMES_KV.put(metaKey, JSON.stringify({ deleteToken, bytes, contentType, createdAt: Date.now() }));
+  }
+  return jsonResponse(
+    {
+      ok: true,
+      key,
+      url: `${url.origin}/api/assets/${key}`,
+      bytes,
+      contentType,
+      deduplicated: Boolean(existing),
+      deleteToken,
+    },
+    existing ? 200 : 201
+  );
+}
+
+function parseByteRange(header, size) {
+  // returns { offset, length } | 'unsatisfiable' | null (ignore)
+  const m = String(header || '').trim().match(/^bytes=(\d*)-(\d*)$/);
+  if (!m || (m[1] === '' && m[2] === '')) return null;
+  if (m[1] === '') {
+    const suffix = parseInt(m[2], 10);
+    if (!suffix) return 'unsatisfiable';
+    const length = Math.min(suffix, size);
+    return { offset: size - length, length };
+  }
+  const start = parseInt(m[1], 10);
+  if (start >= size) return 'unsatisfiable';
+  let end = m[2] === '' ? size - 1 : Math.min(parseInt(m[2], 10), size - 1);
+  if (end < start) return 'unsatisfiable';
+  return { offset: start, length: end - start + 1 };
+}
+
+async function handleAssetRead(request, env, key) {
+  if (!env.ASSETS_R2) return jsonResponse({ error: 'ASSETS_R2 bucket not bound' }, 503);
+  if (!ASSET_KEY_RE.test(key)) return jsonResponse({ error: 'Invalid asset key' }, 400);
+  const isHead = request.method === 'HEAD';
+  const rangeHeader = request.headers.get('Range');
+
+  const head = await env.ASSETS_R2.head(key);
+  if (!head) return jsonResponse({ error: 'Asset not found' }, 404);
+
+  const headers = new Headers();
+  head.writeHttpMetadata(headers);
+  if (!headers.get('Content-Type')) headers.set('Content-Type', ASSET_MIME_BY_EXT[extOfName(key)] || 'application/octet-stream');
+  headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+  headers.set('Access-Control-Allow-Origin', '*');
+  headers.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+  headers.set('Access-Control-Allow-Headers', 'Range, Content-Type');
+  headers.set('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length, ETag');
+  headers.set('Accept-Ranges', 'bytes');
+  headers.set('ETag', head.httpEtag);
+  headers.set('X-Content-Type-Options', 'nosniff');
+
+  let range = null;
+  if (rangeHeader) {
+    range = parseByteRange(rangeHeader, head.size);
+    if (range === 'unsatisfiable') {
+      headers.set('Content-Range', `bytes */${head.size}`);
+      return new Response(null, { status: 416, headers });
+    }
+  }
+
+  if (isHead) {
+    if (range) {
+      headers.set('Content-Range', `bytes ${range.offset}-${range.offset + range.length - 1}/${head.size}`);
+      headers.set('Content-Length', String(range.length));
+      return new Response(null, { status: 206, headers });
+    }
+    headers.set('Content-Length', String(head.size));
+    return new Response(null, { status: 200, headers });
+  }
+
+  const obj = range
+    ? await env.ASSETS_R2.get(key, { range: { offset: range.offset, length: range.length } })
+    : await env.ASSETS_R2.get(key);
+  if (!obj) return jsonResponse({ error: 'Asset not found' }, 404);
+  if (range) {
+    headers.set('Content-Range', `bytes ${range.offset}-${range.offset + range.length - 1}/${head.size}`);
+    headers.set('Content-Length', String(range.length));
+    return new Response(obj.body, { status: 206, headers });
+  }
+  headers.set('Content-Length', String(head.size));
+  return new Response(obj.body, { status: 200, headers });
+}
+
+async function handleAssetDelete(request, env, key) {
+  if (!env.ASSETS_R2) return jsonResponse({ error: 'ASSETS_R2 bucket not bound' }, 503);
+  if (!ASSET_KEY_RE.test(key)) return jsonResponse({ error: 'Invalid asset key' }, 400);
+  const token = request.headers.get('X-Asset-Token') || '';
+  const metaKey = `assetmeta:${key}`;
+  const metaRaw = env.GAMES_KV ? await env.GAMES_KV.get(metaKey) : null;
+  let stored = '';
+  try {
+    stored = metaRaw ? JSON.parse(metaRaw).deleteToken || '' : '';
+  } catch {
+    stored = '';
+  }
+  if (!stored || !token || token !== stored) {
+    return jsonResponse({ error: 'Invalid or missing X-Asset-Token' }, 403);
+  }
+  await env.ASSETS_R2.delete(key);
+  await env.GAMES_KV.delete(metaKey);
+  return jsonResponse({ ok: true, key, deleted: true }, 200);
+}
+
 export async function onRequest(context) {
   const { request, env } = context;
   const url = new URL(request.url);
@@ -476,6 +760,21 @@ export async function onRequest(context) {
       },
       200
     );
+  }
+
+  // --- R2 Assets ---
+  if (url.pathname === '/api/assets' && request.method === 'POST') {
+    return handleAssetUpload(request, env, url);
+  }
+  if (url.pathname === '/api/assets' && request.method !== 'OPTIONS') {
+    return jsonResponse({ error: 'Use POST /api/assets to upload' }, 405);
+  }
+  const assetMatch = url.pathname.match(/^\/api\/assets\/(.+)$/);
+  if (assetMatch) {
+    const key = safeDecode(assetMatch[1]).replace(/^\/+/, '');
+    if (request.method === 'GET' || request.method === 'HEAD') return handleAssetRead(request, env, key);
+    if (request.method === 'DELETE') return handleAssetDelete(request, env, key);
+    return jsonResponse({ error: 'Method not allowed' }, 405);
   }
 
   // --- Attribution Stats: GET /api/stats ---
