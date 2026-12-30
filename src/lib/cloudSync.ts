@@ -62,6 +62,18 @@ export function replacePortraitUrlInGame(game: GamePackage, oldUrl: string, newU
   };
 }
 
+export async function ensurePortraitHostedOnR2(
+  game: GamePackage,
+  apiConfig: ApiConfig
+): Promise<GamePackage> {
+  const proxy = apiConfig.sponsorProxyUrl.trim().replace(/\/+$/, '');
+  if (!proxy || !game.portraitUrl || !game.portraitUrl.startsWith('data:image/')) {
+    return game;
+  }
+  const r2Url = await uploadDataUrlToR2(game.portraitUrl, game.id, proxy);
+  return r2Url ? replacePortraitUrlInGame(game, game.portraitUrl, r2Url) : game;
+}
+
 export async function publishGameToCloud(
   game: GamePackage,
   apiConfig: ApiConfig

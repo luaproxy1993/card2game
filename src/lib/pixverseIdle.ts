@@ -252,9 +252,63 @@ export async function uploadCustomVisualToR2(
 }
 
 /**
- * Extract a crisp non-blank keyframe JPEG Blob from a same-origin R2 video URL.
+ * Score visual sharpness (Laplacian edge energy) inside the upper-center subject/face ROI
+ * so we never pick a blurry or mid-morph frame from PixVerse Fusion/t2v clips.
  */
-async function extractCrispFrameFromVideoUrl(videoUrl: string): Promise<Blob> {
+function scoreFrameSharpness(ctx: CanvasRenderingContext2D, w: number, h: number): number {
+  const probeW = Math.min(240, w);
+  const probeH = Math.max(64, Math.round((h / Math.max(1, w)) * probeW));
+  const tmp = document.createElement('canvas');
+  tmp.width = probeW;
+  tmp.height = probeH;
+  const tctx = tmp.getContext('2d');
+  if (!tctx) return 0;
+  tctx.drawImage(ctx.canvas, 0, 0, probeW, probeH);
+  const { data } = tctx.getImageData(0, 0, probeW, probeH);
+
+  // Focus on upper-center ROI (x: 20%..80%, y: 12%..62%) where the character face & eyes sit
+  const x0 = Math.max(1, Math.floor(probeW * 0.2));
+  const x1 = Math.min(probeW - 2, Math.floor(probeW * 0.8));
+  const y0 = Math.max(1, Math.floor(probeH * 0.12));
+  const y1 = Math.min(probeH - 2, Math.floor(probeH * 0.62));
+
+  const lumaAt = (x: number, y: number) => {
+    const idx = (y * probeW + x) * 4;
+    return data[idx] * 0.299 + data[idx + 1] * 0.587 + data[idx + 2] * 0.114;
+  };
+
+  let lapSum = 0;
+  let count = 0;
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const c = lumaAt(x, y);
+      const lap = Math.abs(
+        4 * c - lumaAt(x - 1, y) - lumaAt(x + 1, y) - lumaAt(x, y - 1) - lumaAt(x, y + 1)
+      );
+      lapSum += lap;
+      count++;
+    }
+  }
+  return count > 0 ? lapSum / count : 0;
+}
+
+function waitTwoAnimationFrames(): Promise<void> {
+  return new Promise((resolve) => {
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => resolve());
+    });
+  });
+}
+
+/**
+ * Extract the sharpest non-blank keyframe JPEG Blob from a same-origin R2 video URL.
+ * Samples multiple settled timestamps (45% / 65% / 82% / 94% of duration) and selects
+ * the frame with the highest Laplacian sharpness in the upper-center subject/face ROI.
+ */
+async function extractCrispFrameFromVideoUrl(
+  videoUrl: string,
+  opts?: { preferSettled?: boolean }
+): Promise<Blob> {
   const video = document.createElement('video');
   video.crossOrigin = 'anonymous';
   video.muted = true;
@@ -277,22 +331,9 @@ async function extractCrispFrameFromVideoUrl(videoUrl: string): Promise<Blob> {
     video.load();
   });
 
-  const targetTime = Math.min(0.25, Math.max(0.05, (video.duration || 1) * 0.25));
-  if (video.currentTime < targetTime - 0.02) {
-    await new Promise<void>((resolve) => {
-      const timer = window.setTimeout(() => resolve(), 3000);
-      video.onseeked = () => {
-        window.clearTimeout(timer);
-        resolve();
-      };
-      try {
-        video.currentTime = targetTime;
-      } catch {
-        window.clearTimeout(timer);
-        resolve();
-      }
-    });
-  }
+  const dur = Number.isFinite(video.duration) && video.duration > 0.15 ? video.duration : 1;
+  const fractions = opts?.preferSettled === false ? [0.25, 0.5, 0.75] : [0.45, 0.65, 0.82, 0.94];
+  const candidates = fractions.map((f) => Math.min(Math.max(0.08, dur - 0.04), Math.max(0.08, dur * f)));
 
   const vw = video.videoWidth || 720;
   const vh = video.videoHeight || 1280;
@@ -304,20 +345,64 @@ async function extractCrispFrameFromVideoUrl(videoUrl: string): Promise<Blob> {
     w = Math.max(64, Math.round(w * scale));
     h = Math.max(64, Math.round(h * scale));
   }
+
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas 不可用');
-  ctx.drawImage(video, 0, 0, w, h);
-  assertNonBlankCanvas(ctx, w, h);
+
+  const bestCanvas = document.createElement('canvas');
+  bestCanvas.width = w;
+  bestCanvas.height = h;
+  const bestCtx = bestCanvas.getContext('2d');
+  if (!bestCtx) throw new Error('Canvas 不可用');
+
+  let bestScore = -1;
+  let lastError: unknown = null;
+
+  for (const targetTime of candidates) {
+    await new Promise<void>((resolve) => {
+      const timer = window.setTimeout(() => resolve(), 2500);
+      video.onseeked = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+      try {
+        video.currentTime = targetTime;
+      } catch {
+        window.clearTimeout(timer);
+        resolve();
+      }
+    });
+    // Allow WebKit/Safari to finish uploading the decoded GPU frame before drawImage.
+    await waitTwoAnimationFrames();
+
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(video, 0, 0, w, h);
+    try {
+      assertNonBlankCanvas(ctx, w, h);
+      const score = scoreFrameSharpness(ctx, w, h);
+      if (score > bestScore) {
+        bestScore = score;
+        bestCtx.clearRect(0, 0, w, h);
+        bestCtx.drawImage(canvas, 0, 0);
+      }
+    } catch (err) {
+      lastError = err;
+    }
+  }
 
   // Release video resource
   video.removeAttribute('src');
   video.load();
 
+  if (bestScore < 0) {
+    throw lastError instanceof Error ? lastError : new Error('未能提取到清晰的主视觉帧');
+  }
+
   return await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(
+    bestCanvas.toBlob(
       (b) => (b ? resolve(b) : reject(new Error('主视觉图片编码失败'))),
       'image/jpeg',
       0.92
@@ -416,7 +501,7 @@ export function generateKeyArtFromVisualPrompt(
 
     const rawVideoUrl = await pollPixverseVideo(base, videoId, 150_000);
     const r2VideoUrl = await rehostPixverseUrlToR2(rawVideoUrl, apiConfig, game.id, 'keyart-seed.mp4');
-    const frameBlob = await extractCrispFrameFromVideoUrl(r2VideoUrl);
+    const frameBlob = await extractCrispFrameFromVideoUrl(r2VideoUrl, { preferSettled: true });
     const imageUrl = await uploadImageBlobToR2(frameBlob, 'keyart.jpg', apiConfig, game.id);
     return { imageUrl, visualPrompt: effectivePrompt || fullPrompt };
   })().finally(() => {
@@ -691,12 +776,13 @@ export function fuseCharacterIntoScene(
       mode: 'fusion',
       kind: 'image',
       model: 'v6',
-      duration: 1,
+      duration: 2,
       quality: '720p',
       aspect_ratio: '9:16',
       prompt: [
         'Place @character cleanly inside @scene as the background.',
         'Keep the exact 2D anime face, exact eye color, expression, hair, and outfit of @character completely identical to the reference without altering eye color or facial features, completely removing the original background of @character so @character stands naturally inside @scene with matching environmental lighting.',
+        'Sharp crisp 2D anime facial features with both eyes clearly drawn, clean nose and mouth, zero blur, zero melting, zero ghosting, zero distortion, crisp cel-shaded lineart.',
         'Centered waist-up visual-novel character framing, static locked-off tripod camera, zero zoom, zero pan, 2D anime semi-realistic illustration style, no text, no watermark.',
       ].join(' '),
       source: 'web-fusion',

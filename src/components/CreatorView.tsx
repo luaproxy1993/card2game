@@ -7,7 +7,22 @@ import {
   encodeGameToShareHash,
 } from '../lib/storage';
 import { buildStandaloneHtml } from '../lib/htmlExporter';
-import { publishGameToCloud } from '../lib/cloudSync';
+import { ensurePortraitHostedOnR2, publishGameToCloud } from '../lib/cloudSync';
+import {
+  applyComicPanelImageToGame,
+  applyKeyArtToGame,
+  applySceneBackdropToGame,
+  canUsePixverse,
+  fuseCharacterIntoScene,
+  generateComicPanelImage,
+  generateKeyArtFromVisualPrompt,
+  generateSceneBackdrop,
+  isComicSceneCandidate,
+  isKeyArtCandidate,
+  isSceneBackdropCandidate,
+  PixverseQuotaError,
+  runIdleLoopJob,
+} from '../lib/pixverseIdle';
 import { FEATURED_THEMES, HUD_THEMES } from '../lib/themes';
 import type {
   ApiConfig,
@@ -51,26 +66,28 @@ interface BuiltResult {
 
 const INITIAL_STEPS: BuildStep[] = [
   { code: '01', label: '解析角色卡 / 设定', detail: '读取角色名、立绘与设定文本', status: 'pending' },
-  { code: '02', label: '编译玩法骨架', detail: '生成场景、数值、道具与开场', status: 'pending' },
-  { code: '03', label: '组装立绘与场景资产', detail: '写入视觉皮肤与镜头层级', status: 'pending' },
-  { code: '04', label: '生成游玩链接与线上后台页', detail: '封装游玩链接与在线拆解页', status: 'pending' },
+  { code: '02', label: 'AI 编译剧情与三幕分镜', detail: '生成场景、数值、开场白与分幕脚本', status: 'pending' },
+  { code: '03', label: '绘制三幕开场漫画与开场场景', detail: '并发绘制三幕剧情分镜与开场底图', status: 'pending' },
+  { code: '04', label: '主角融入场景与固定机位动效', detail: '合成开场舞台并生成无缝动态循环', status: 'pending' },
+  { code: '05', label: '打包托管素材并生成游玩短链', detail: '固化全部 R2 素材，就绪后开放 100% 即刻游玩', status: 'pending' },
 ];
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Percentage window for each of the 4 steps. Not exact — it only has to keep climbing. */
+/** Percentage window for each of the 5 steps. */
 const STEP_RANGE: Array<{ from: number; to: number }> = [
-  { from: 4, to: 22 },
-  { from: 22, to: 66 },
-  { from: 68, to: 86 },
-  { from: 88, to: 98 },
+  { from: 2, to: 12 },
+  { from: 12, to: 28 },
+  { from: 28, to: 62 },
+  { from: 62, to: 92 },
+  { from: 92, to: 99 },
 ];
 
-/** Minimum time each step stays on screen during fast local generation (~1.4s total). */
-const STEP_MIN_MS = [320, 420, 340, 340];
+/** Minimum time each fast local step stays visible. */
+const STEP_MIN_MS = [240, 320, 200, 200, 280];
 
 async function holdStep(stepIndex: number, startedAt: number) {
-  const left = STEP_MIN_MS[stepIndex] - (performance.now() - startedAt);
+  const left = (STEP_MIN_MS[stepIndex] ?? 240) - (performance.now() - startedAt);
   if (left > 0) await sleep(left);
 }
 
@@ -123,15 +140,16 @@ export const CreatorView: React.FC<Props> = ({
     stopPercentTimer();
     timerRef.current = window.setInterval(() => {
       const stage = stageRef.current;
-      if (stage < 0 || stage > 3) return;
+      if (stage < 0 || stage > 4) return;
       const { from, to } = STEP_RANGE[stage];
       let cur = percentRef.current;
       if (cur < from) cur = from;
       let next: number;
-      if (stage === 1) {
-        // Ease asymptotically toward 66% so a slow DeepSeek call never looks frozen or finishes early.
-        next = cur + Math.max(0.08, (to - cur) * 0.055);
-        next = Math.min(next, to - 0.4);
+      if (stage === 1 || stage === 2 || stage === 3) {
+        // Ease asymptotically during AI compilation & PixVerse rendering so progress stays smooth without stalling.
+        const rate = stage === 1 ? 0.045 : 0.012;
+        next = cur + Math.max(0.03, (to - cur) * rate);
+        next = Math.min(next, to - 0.5);
       } else {
         next = Math.min(to, cur + Math.max(0.35, (to - cur) * 0.16));
       }
@@ -238,43 +256,239 @@ export const CreatorView: React.FC<Props> = ({
       await holdStep(0, step0At);
       setStep(0, 'done', summary);
 
+      const bumpPercent = (val: number) => {
+        if (val > percentRef.current) {
+          percentRef.current = val;
+          setPercent(val);
+        }
+      };
+
+      // Step 2 (12% -> 28%): DeepSeek compile + host PNG portrait to R2 early
       stageRef.current = 1;
-      percentRef.current = Math.max(percentRef.current, STEP_RANGE[1].from);
-      setPercent(percentRef.current);
+      bumpPercent(STEP_RANGE[1].from);
       setActiveStep(1);
       setStep(
         1,
         'active',
-        apiConfig.mode === 'offline' ? '本地骨架编译器构建中…' : '正在调用 DeepSeek 编译玩法骨架…'
+        apiConfig.mode === 'offline' ? '本地骨架编译器构建中…' : '正在调用 DeepSeek 编译玩法骨架与三幕分镜…'
       );
       const step1At = performance.now();
-      const { game, usedAi } = await compileCardToGame(raw, shellMode, hudTheme, apiConfig);
+      const { game: compiledGame, usedAi } = await compileCardToGame(raw, shellMode, hudTheme, apiConfig);
+      let workingGame = compiledGame;
+      if (workingGame.portraitUrl && workingGame.portraitUrl.startsWith('data:image/') && apiConfig.sponsorProxyUrl.trim()) {
+        setStep(1, 'active', '剧情编译完成，正在将原卡立绘托管至 R2…');
+        try {
+          workingGame = await ensurePortraitHostedOnR2(workingGame, apiConfig);
+        } catch {
+          // keep dataUrl; publishGameToCloud will retry
+        }
+      }
       await holdStep(1, step1At);
       setStep(
         1,
         'done',
-        `${usedAi ? 'AI 编译' : '本地编译'} · ${game.locations.length} 场景 · ${game.stats.length} 数值 · ${game.choices.length} 选项`
+        `${usedAi ? 'AI 编译' : '本地编译'} · ${workingGame.locations.length} 场景 · ${workingGame.stats.length} 数值 · ${workingGame.comicIntro?.length || 0} 幕分镜`
       );
+      bumpPercent(STEP_RANGE[2].from);
 
+      const pixverseEnabled = canUsePixverse(apiConfig);
+      let quotaHit = false;
+
+      // Step 3 (28% -> 62%): Concurrently generate 3-act comic scene art + opening scene backdrop / key-art
       stageRef.current = 2;
       setActiveStep(2);
-      setStep(2, 'active', '正在打包立绘、底图与视觉主题…');
-      const step2At = performance.now();
-      await sleep(40);
-      await holdStep(2, step2At);
-      setStep(
-        2,
-        'done',
-        `${game.portraitUrl ? '已嵌入角色立绘' : '已配置默认立绘位'} · 皮肤 ${HUD_THEMES[game.hudTheme]?.name || game.hudTheme}`
-      );
+      if (pixverseEnabled) {
+        const pendingComicIndices = isComicSceneCandidate(workingGame)
+          ? (workingGame.comicIntro || [])
+              .map((p, idx) => (!p.imageGenerated && (p.visualPrompt || p.caption || '').trim() ? idx : -1))
+              .filter((idx) => idx >= 0)
+          : [];
+        const wantsBackdrop = isSceneBackdropCandidate(workingGame);
+        const wantsKeyArt = !wantsBackdrop && isKeyArtCandidate(workingGame);
+        const totalStep3Tasks = pendingComicIndices.length + (wantsBackdrop || wantsKeyArt ? 1 : 0);
 
+        if (totalStep3Tasks > 0) {
+          let comicDone = 0;
+          let comicFailed = 0;
+          let sceneDone = false;
+          let sceneFailed = false;
+          let completedCount = 0;
+
+          const formatStep3Status = () => {
+            const parts: string[] = [];
+            if (pendingComicIndices.length > 0) {
+              parts.push(`三幕漫画 ${comicDone}/${pendingComicIndices.length}${comicFailed > 0 ? `（${comicFailed} 幕沿用默认）` : ''}`);
+            }
+            if (wantsBackdrop) {
+              const locName = workingGame.locations[0]?.name || '开场场景';
+              parts.push(sceneDone ? `「${locName}」底图已就绪` : sceneFailed ? '开场场景沿用默认' : `正在绘制「${locName}」底图…`);
+            } else if (wantsKeyArt) {
+              parts.push(sceneDone ? '主视觉已就绪' : sceneFailed ? '主视觉沿用默认' : '正在绘制主视觉…');
+            }
+            return parts.join(' · ') || '正在并发绘制开场画面…';
+          };
+
+          setStep(2, 'active', formatStep3Status());
+
+          const advanceStep3 = () => {
+            completedCount += 1;
+            const frac = completedCount / Math.max(1, totalStep3Tasks);
+            bumpPercent(STEP_RANGE[2].from + frac * (STEP_RANGE[2].to - STEP_RANGE[2].from - 1));
+            setStep(2, 'active', formatStep3Status());
+          };
+
+          const comicTasks = pendingComicIndices.map((actIdx) =>
+            generateComicPanelImage(workingGame, actIdx, apiConfig)
+              .then(({ imageUrl, visualPrompt }) => {
+                workingGame = applyComicPanelImageToGame(workingGame, actIdx, imageUrl, visualPrompt);
+                comicDone += 1;
+                advanceStep3();
+              })
+              .catch((err) => {
+                if (err instanceof PixverseQuotaError) quotaHit = true;
+                comicFailed += 1;
+                advanceStep3();
+              })
+          );
+
+          const sceneTasks: Promise<void>[] = [];
+          if (wantsBackdrop) {
+            sceneTasks.push(
+              generateSceneBackdrop(workingGame, 0, apiConfig)
+                .then(({ imageUrl, backdropPrompt }) => {
+                  workingGame = applySceneBackdropToGame(workingGame, 0, imageUrl, backdropPrompt);
+                  sceneDone = true;
+                  advanceStep3();
+                })
+                .catch((err) => {
+                  if (err instanceof PixverseQuotaError) quotaHit = true;
+                  sceneFailed = true;
+                  advanceStep3();
+                })
+            );
+          } else if (wantsKeyArt) {
+            sceneTasks.push(
+              generateKeyArtFromVisualPrompt(workingGame, apiConfig)
+                .then(({ imageUrl, visualPrompt }) => {
+                  workingGame = applyKeyArtToGame(workingGame, imageUrl, visualPrompt);
+                  sceneDone = true;
+                  advanceStep3();
+                })
+                .catch((err) => {
+                  if (err instanceof PixverseQuotaError) quotaHit = true;
+                  sceneFailed = true;
+                  advanceStep3();
+                })
+            );
+          }
+
+          await Promise.allSettled([...comicTasks, ...sceneTasks]);
+          setStep(2, 'done', quotaHit ? `${formatStep3Status()}（部分触及 PixVerse 额度）` : formatStep3Status());
+        } else {
+          setStep(2, 'done', '开场漫画与场景素材已完整');
+        }
+      } else {
+        setStep(2, 'done', '已跳过（当前模式未启用 PixVerse 代理）');
+      }
+      bumpPercent(STEP_RANGE[3].from);
+
+      // Step 4 (62% -> 92%): Fuse character into opening scene (for PNG cards) + PixVerse v6 locked-camera loop -> R2
       stageRef.current = 3;
       setActiveStep(3);
-      setStep(3, 'active', '正在生成游玩链接与线上后台修改页…');
-      const step3At = performance.now();
-      onGameCreated(game);
+      if (pixverseEnabled && !quotaHit && workingGame.portraitUrl) {
+        let fusionDone = false;
+        let loopDone = false;
+        let step4Note = '';
 
-      let finalGame = game;
+        const loc0 = workingGame.locations?.[0];
+        if (workingGame.sourceKind === 'png' && loc0?.backdropGenerated && loc0.backdropUrl) {
+          setStep(3, 'active', `正在把主角融入「${loc0.name}」并校准清晰帧…`);
+          bumpPercent(66);
+          try {
+            const compositeUrl = await fuseCharacterIntoScene(
+              workingGame,
+              workingGame.portraitUrl,
+              loc0.backdropUrl,
+              apiConfig
+            );
+            workingGame = {
+              ...workingGame,
+              stageCompositeUrl: compositeUrl,
+              pixverseLocationId: loc0.id,
+            };
+            fusionDone = true;
+            bumpPercent(76);
+          } catch (err) {
+            if (err instanceof PixverseQuotaError) {
+              quotaHit = true;
+              step4Note = 'PixVerse 额度已用完，已保留原卡静态立绘';
+            } else {
+              step4Note = '场景融合跳过，改用原卡立绘生成动态循环';
+            }
+          }
+        }
+
+        if (!quotaHit) {
+          setStep(
+            3,
+            'active',
+            fusionDone && loc0
+              ? `主角已融入「${loc0.name}」· 正在生成 PixVerse 固定机位动态循环…`
+              : '正在生成 PixVerse 固定机位动态循环…'
+          );
+          bumpPercent(Math.max(percentRef.current, 74));
+          try {
+            const loopSource = workingGame.stageCompositeUrl || workingGame.portraitUrl;
+            const loopUrl = await runIdleLoopJob(workingGame, apiConfig, { sourceImageUrl: loopSource });
+            workingGame = {
+              ...workingGame,
+              pixverseVideoUrl: loopUrl,
+              pixverseVideoKind: 'full',
+              ...(workingGame.stageCompositeUrl && loc0?.id ? { pixverseLocationId: loc0.id } : {}),
+            };
+            loopDone = true;
+            bumpPercent(STEP_RANGE[3].to);
+          } catch (err) {
+            if (err instanceof PixverseQuotaError) {
+              quotaHit = true;
+              step4Note = 'PixVerse 额度已用完，已保留高清静态舞台';
+            } else {
+              step4Note = '动态循环生成跳过，已保留高清静态舞台';
+            }
+          }
+        }
+
+        if (loopDone) {
+          setStep(
+            3,
+            'done',
+            fusionDone && loc0
+              ? `主角已融入「${loc0.name}」· 固定机位动态循环已托管至 R2`
+              : '固定机位动态循环已托管至 R2'
+          );
+        } else {
+          setStep(3, 'done', step4Note || '已保留静态舞台（可在后台随时重跑动效）');
+        }
+      } else {
+        setStep(
+          3,
+          'done',
+          quotaHit
+            ? 'PixVerse 额度已用完，已保留静态舞台'
+            : !pixverseEnabled
+              ? '已跳过（当前模式未启用 PixVerse 代理）'
+              : '已保留静态舞台'
+        );
+      }
+      bumpPercent(STEP_RANGE[4].from);
+
+      // Step 5 (92% -> 100%): Publish asset-complete package ONCE to Cloud KV/R2 & unlock 100% instant play!
+      stageRef.current = 4;
+      setActiveStep(4);
+      setStep(4, 'active', '正在打包全部 R2 素材并生成即开游玩短链…');
+      const step4At = performance.now();
+
+      let finalGame = workingGame;
       let playUrl = '';
       let studioUrl = '';
       let isShortLink = false;
@@ -282,7 +496,7 @@ export const CreatorView: React.FC<Props> = ({
       let cloudEditToken: string | undefined;
 
       try {
-        const cloud = await publishGameToCloud(game, apiConfig);
+        const cloud = await publishGameToCloud(workingGame, apiConfig);
         if (cloud) {
           finalGame = cloud.game;
           playUrl = cloud.playUrl;
@@ -290,11 +504,15 @@ export const CreatorView: React.FC<Props> = ({
           isShortLink = true;
           cloudId = cloud.id;
           cloudEditToken = cloud.editToken;
-          onGameCreated(finalGame, { id: cloud.id, editToken: cloud.editToken });
         }
       } catch {
         // seamlessly fall back to instant local links
       }
+
+      onGameCreated(
+        finalGame,
+        cloudId && cloudEditToken ? { id: cloudId, editToken: cloudEditToken } : undefined
+      );
 
       if (!playUrl) {
         const base = window.location.origin + window.location.pathname;
@@ -303,14 +521,14 @@ export const CreatorView: React.FC<Props> = ({
         studioUrl = `${base}#studio=${encodeURIComponent(finalGame.id)}`;
       }
 
-      await holdStep(3, step3At);
+      await holdStep(4, step4At);
       setStep(
-        3,
+        4,
         'done',
-        isShortLink ? `云端短链已生成（#${cloudId}）` : '已生成即开游玩链接与线上后台修改页'
+        isShortLink ? `全部素材已托管 · 云端短链已生成（#${cloudId}）` : '全部素材已就绪 · 已生成即开游玩链接'
       );
       stopPercentTimer();
-      stageRef.current = 4;
+      stageRef.current = 5;
       percentRef.current = 100;
       setPercent(100);
       setResult({ game: finalGame, playUrl, studioUrl, isShortLink, cloudId, cloudEditToken });
@@ -440,7 +658,7 @@ export const CreatorView: React.FC<Props> = ({
                 <div className="progress-head">
                   <div>
                     <div className="progress-kicker">
-                      {err ? '导入中断' : result ? '作品已就绪 · 已存入本地示范游戏' : '正在将角色卡编译成可玩游戏'}
+                      {err ? '导入中断' : result ? '全部素材已备齐 · 100% 开箱即玩' : '正在将角色卡编译成可玩游戏'}
                     </div>
                     <h2 className="progress-title">
                       {err ? '未能完成解析或编译' : result ? result.game.title : '正在构建你的专属作品…'}
@@ -468,7 +686,7 @@ export const CreatorView: React.FC<Props> = ({
                   <div className="progress-meter-head">
                     <span className="progress-meter-label">
                       {result
-                        ? '04 生成游玩链接与线上后台页'
+                        ? '05 全部开场漫画、舞台动效与短链已就绪'
                         : `${steps[activeStep]?.code ?? '01'} ${steps[activeStep]?.label ?? '解析角色卡 / 设定'}`}
                     </span>
                     <span className="progress-meter-pct">

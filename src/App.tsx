@@ -839,10 +839,6 @@ export const App: React.FC = () => {
           onGameCreated={(g, cloud) => {
             setUserGames(upsertUserGame(g));
             void putWork(g, { origin: 'created', ...(cloud ? { cloudId: cloud.id, editToken: cloud.editToken } : {}) }).then(setWorks);
-            if (!cloud) return;
-            // Start per-act comic scene art + PixVerse stage backdrop/fusion/idle loop right after creation.
-            void startComicScenes({ ...g }, false);
-            void startIdleLoop({ ...g }, false);
           }}
           onOpenPlay={handlePlayGame}
           onOpenStudio={handleOpenStudio}
