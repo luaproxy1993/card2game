@@ -71,25 +71,29 @@ export function buildIdleLoopPrompt(game: GamePackage): string {
   const name = clip(game.characterName, 30) || 'the character';
   const hint = `${persona} ${role} ${world}`.toLowerCase();
 
-  let motion = 'small natural shifts of gaze, a soft blink, slight head tilt, hair and clothing moving gently';
+  let motion =
+    'one natural blink, a very slight change of expression, gentle breathing barely lifting the shoulders, a few strands of hair and the fabric swaying softly';
   if (/冷|傲|高冷|冷漠|cold|aloof|stoic|严肃|stern/.test(hint)) {
-    motion = 'a slow blink, eyes narrowing slightly then relaxing, a faint breath lifting the shoulders, hair barely stirring';
+    motion = 'one slow blink, eyes narrowing slightly and then relaxing, a faint breath, hair barely stirring';
   } else if (/活泼|开朗|元气|俏皮|cheerful|playful|lively| energetic/.test(hint)) {
-    motion = 'a bright blink, a small playful tilt of the head, a quick little smile, hair bouncing lightly';
+    motion = 'a bright blink, a tiny playful change of expression, a quick little smile that settles back, hair bouncing lightly';
   } else if (/温柔|温和|gentle|kind|warm|治愈/.test(hint)) {
-    motion = 'a gentle blink, a soft warm smile forming slowly, hair swaying lightly as if in a faint breeze';
+    motion = 'a gentle blink, a soft warm smile forming slowly and easing back, hair swaying lightly as if in a faint breeze';
   } else if (/神秘|阴郁|暗|mysterious|dark|gothic/.test(hint)) {
-    motion = 'a slow deliberate blink, gaze drifting slightly aside and back, faint light flickering across the face, hair and fabric stirring softly';
+    motion = 'a slow deliberate blink, a faint light flicker across the face, hair and fabric stirring softly';
   } else if (/怯|害羞|shy|nervous|胆小/.test(hint)) {
-    motion = 'a shy blink, eyes glancing down briefly then back up, fingers or sleeves shifting slightly, hair moving gently';
+    motion = 'a shy blink, eyes glancing down briefly and back up, sleeves shifting slightly, hair moving gently';
   }
 
   const prompt =
-    `Animate this character illustration as a subtle idle loop of ${name}${role ? `, ${role}` : ''}. ` +
-    `${persona ? `Personality: ${persona}. ` : ''}` +
-    `Motion: ${motion}. Subtle ambient light shift in the background. ` +
-    `Locked static camera, no zoom, no pan, no scene change, same framing and art style as the source image, ` +
-    `character stays in place, first and last frame match for a seamless loop.`;
+    `Seamless idle animation loop of ${name}${role ? `, ${role}` : ''}, starting and ending on this exact image. ` +
+    `Locked static tripod camera: zero camera movement, no zoom in or out, no pan, no tilt, no dolly, no push-in, no reframing. ` +
+    `${name} remains completely stationary in the exact same position, scale and framing as the source image: ` +
+    `does not walk forward, does not step closer, does not move toward the camera, does not turn away, does not change pose or leave the frame. ` +
+    `Only subtle seamless idle micro-motions: ${motion}, soft ambient light shimmer in the background. ` +
+    `${persona ? `Mood: ${persona}. ` : ''}` +
+    `Same art style and background as the source image, no scene change, no cuts. ` +
+    `The last frame must match the first frame exactly.`;
   return prompt.slice(0, 780);
 }
 
@@ -150,9 +154,11 @@ async function submitIdleJob(game: GamePackage, apiConfig: ApiConfig, portraitUr
       prompt: buildIdleLoopPrompt(game),
       ...image,
       duration: 5,
-      model: 'v4.5',
+      model: 'v6',
       quality: '540p',
-      motion_mode: 'normal',
+      // First + last keyframe = the same portrait (PixVerse transition) for a locked-camera seamless loop.
+      loop: true,
+      mode: 'transition',
       source: 'web',
       gameId: game.id || '',
     }),

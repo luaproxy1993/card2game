@@ -32,6 +32,7 @@ function usage(code = 0) {
 Options:
   --prompt <text>         Prompt for video generation (required unless --poll/--usage/--stats)
   --image <path|url>      Optional local image or https URL for image-to-video (i2v)
+  --loop                  Seamless idle loop: first + last keyframe = the same --image (transition)
   --aspect <ratio>        16:9 | 9:16 | 1:1 | 3:4 | 4:3 (default: 16:9)
   --duration <sec>        5 | 8 (default: 5)
   --quality <q>           360p | 540p | 720p (default: 540p)
@@ -58,6 +59,7 @@ function parseArgs(argv) {
     quality: '540p',
     model: 'v4.5',
     source: 'cli',
+    loop: false,
     game: 'standalone',
     out: '',
     noWait: false,
@@ -77,6 +79,7 @@ function parseArgs(argv) {
     if (a === '--help' || a === '-h') usage(0);
     else if (a === '--prompt') args.prompt = argv[++i] || '';
     else if (a === '--image') args.image = argv[++i] || '';
+    else if (a === '--loop') args.loop = true;
     else if (a === '--aspect') args.aspect = argv[++i] || '16:9';
     else if (a === '--duration') args.duration = Number(argv[++i]) === 8 ? 8 : 5;
     else if (a === '--quality') args.quality = argv[++i] || '540p';
@@ -162,6 +165,7 @@ async function submitViaSponsorProxy(base, clientId, args, imgInput) {
     gameId: args.game,
     ...(imgInput?.image_base64 ? { image_base64: imgInput.image_base64 } : {}),
     ...(imgInput?.image_url ? { image_url: imgInput.image_url } : {}),
+    ...(args.loop ? { loop: true, mode: 'transition' } : {}),
   };
   const resp = await fetch(`${base}/api/pixverse`, {
     method: 'POST',
@@ -210,8 +214,13 @@ async function submitViaByok(apiKey, args, imgInput) {
       throw new Error(upData?.ErrMsg || `BYOK image upload failed (${up.status})`);
     }
   }
-  const endpoint = imgId ? `${PIXVERSE_API}/video/img/generate` : `${PIXVERSE_API}/video/text/generate`;
-  const payload = imgId
+  const isLoop = Boolean(imgId) && Boolean(args.loop);
+  const endpoint = isLoop
+    ? `${PIXVERSE_API}/video/transition/generate`
+    : imgId ? `${PIXVERSE_API}/video/img/generate` : `${PIXVERSE_API}/video/text/generate`;
+  const payload = isLoop
+    ? { first_frame_img: Number(imgId) || imgId, last_frame_img: Number(imgId) || imgId, prompt: args.prompt, duration: args.duration, model: ['v5', 'v6', 'pixverse-c1'].includes(args.model) ? args.model : 'v6', quality: args.quality, generate_audio_switch: false }
+    : imgId
     ? { img_id: Number(imgId) || imgId, prompt: args.prompt, duration: args.duration, model: args.model, quality: args.quality, motion_mode: 'normal' }
     : { prompt: args.prompt, aspect_ratio: args.aspect, duration: args.duration, model: args.model, quality: args.quality };
   const resp = await fetch(endpoint, {

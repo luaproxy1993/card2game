@@ -96,6 +96,9 @@ export const CreatorView: React.FC<Props> = ({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [metaWarning, setMetaWarning] = useState<string | null>(null);
+  // Plain image without SillyTavern metadata: kept as the portrait while the user pastes the setting text.
+  const [pendingPortrait, setPendingPortrait] = useState<{ dataUrl: string; fileName: string } | null>(null);
+  const [portraitNotice, setPortraitNotice] = useState<string | null>(null);
   const [copyErr, setCopyErr] = useState<string | null>(null);
   const [steps, setSteps] = useState<BuildStep[] | null>(null);
   const [result, setResult] = useState<BuiltResult | null>(null);
@@ -173,7 +176,8 @@ export const CreatorView: React.FC<Props> = ({
   };
 
   const runPipeline = async (
-    loader: () => Promise<{ raw: ImportedCardRaw; summary: string }>
+    loader: () => Promise<{ raw: ImportedCardRaw; summary: string }>,
+    opts: { fileName?: string } = {}
   ) => {
     if (runningRef.current) return;
     runningRef.current = true;
@@ -211,8 +215,26 @@ export const CreatorView: React.FC<Props> = ({
       }
       const { raw, summary } = loaded;
       if (raw.metadataMissing) {
-        setMetaWarning('未在 PNG 中检测到角色卡元数据，仅作为立绘导入。开场不会套用任何默认剧情，可在下方补充设定后再玩。');
+        // Stop at step 0: never compile (no DeepSeek, no PixVerse) from a filename like mmexport…
+        stopPercentTimer();
+        setSteps(null);
+        setPercent(0);
+        setResult(null);
+        const fileName = opts.fileName || '';
+        const looksWechat =
+          /^mmexport/i.test(fileName) ||
+          /\.(jpe?g|webp)$/i.test(fileName);
+        setPendingPortrait(raw.portraitDataUrl ? { dataUrl: raw.portraitDataUrl, fileName } : null);
+        setPortraitNotice(
+          looksWechat
+            ? '检测到这张图片不含 SillyTavern 角色卡元数据（微信直接发图或保存到相册会重压图片并抹掉 PNG 隐藏设定，常见特征就是 mmexport... 文件名或 .jpg 格式）。请改用「原文件」发送原始 .png / .json 角色卡再上传，或直接保留这张立绘并在下方粘贴完整角色/游戏设定文本。'
+            : '检测到这张图片不含 SillyTavern 角色卡元数据，已停止生成，不会凭文件名编造剧情。你可以重新上传原始 .png / .json 角色卡，或直接保留这张立绘并在下方粘贴完整角色/游戏设定文本。'
+        );
+        setPasteOpen(true);
+        return;
       }
+      setPendingPortrait(null);
+      setPortraitNotice(null);
       await holdStep(0, step0At);
       setStep(0, 'done', summary);
 
@@ -325,16 +347,20 @@ export const CreatorView: React.FC<Props> = ({
         raw,
         summary: `${/\.(txt|md)$/i.test(file.name) ? '文本设定' : /\.jpe?g$/i.test(file.name) ? 'JPEG 图片' : /\.webp$/i.test(file.name) ? 'WebP 图片' : raw.sourceKind === 'png' ? 'PNG 角色卡' : 'JSON 角色卡'}「${raw.name}」· ${raw.portraitDataUrl ? '含立绘' : '无图'} · ${len} 字设定`,
       };
-    });
+    }, { fileName: file.name });
   };
 
   const handlePasteRun = () => {
     if (!pasteText.trim() || busy) return;
+    const attached = pendingPortrait;
+    setPendingPortrait(null);
+    setPortraitNotice(null);
     void runPipeline(async () => {
       const raw = extractRawFromPromptText(pasteText.trim());
+      if (attached?.dataUrl) raw.portraitDataUrl = attached.dataUrl;
       return {
         raw,
-        summary: `文游设定「${raw.name}」· 共 ${pasteText.trim().length} 字`,
+        summary: `文游设定「${raw.name}」· 共 ${pasteText.trim().length} 字${attached?.dataUrl ? ' · 已附上刚才的立绘' : ''}`,
       };
     });
   };
@@ -399,6 +425,12 @@ export const CreatorView: React.FC<Props> = ({
             <p className="sub">
               手机或电脑上传一张 SillyTavern PNG / JSON 角色卡，或粘贴小红书文游指令，跑完直接拿到「游玩链接」和「线上后台修改页」。
             </p>
+
+            {portraitNotice && (
+              <div className="progress-error" role="alert" style={{ borderColor: '#d9a441', width: '100%', marginBottom: 14, textAlign: 'left' }}>
+                <div className="progress-error-message">{portraitNotice}</div>
+              </div>
+            )}
 
             {/* Progress Rail + Dual-Link Result Card */}
             {steps && (
@@ -617,13 +649,44 @@ export const CreatorView: React.FC<Props> = ({
                 <button
                   type="button"
                   className="textlink"
-                  onClick={() => setPasteOpen((v) => !v)}
+                  onClick={() => {
+                    if (pasteOpen && pendingPortrait) {
+                      setPendingPortrait(null);
+                      setPortraitNotice(null);
+                    }
+                    setPasteOpen((v) => !v);
+                  }}
                 >
                   {pasteOpen ? '收起文本输入' : '或粘贴小红书 / 文游指令'}
                 </button>
 
                 {pasteOpen && (
                   <div className="paste-box">
+                    {pendingPortrait && (
+                      <div
+                        className="pending-portrait"
+                        style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8, fontSize: 13 }}
+                      >
+                        <img
+                          src={pendingPortrait.dataUrl}
+                          alt="已保留的立绘"
+                          style={{ width: 44, height: 44, objectFit: 'cover', borderRadius: 8 }}
+                        />
+                        <span style={{ flex: 1 }}>
+                          已保留「{pendingPortrait.fileName || '这张图片'}」作为立绘，粘贴设定后会和它一起生成。
+                        </span>
+                        <button
+                          type="button"
+                          className="textlink"
+                          onClick={() => {
+                            setPendingPortrait(null);
+                            setPortraitNotice(null);
+                          }}
+                        >
+                          移除立绘
+                        </button>
+                      </div>
+                    )}
                     <textarea
                       placeholder="粘贴小红书文游指令、角色设定、世界书或故事开头……"
                       value={pasteText}

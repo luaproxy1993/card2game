@@ -5,7 +5,7 @@
  * Routes:
  * - GET    /api/health                  -> Service & binding health check
  * - POST   /api/chat                    -> DeepSeek /v1/chat/completions (real-usage ledger, ¥5/visitor)
- * - POST   /api/pixverse                -> PixVerse t2v / i2v generation (real-usage ledger, $5/visitor + attribution)
+ * - POST   /api/pixverse                -> PixVerse t2v / i2v / loop (first+last same frame transition) generation (real-usage ledger, $5/visitor + attribution)
  * - GET    /api/pixverse/status/:id     -> PixVerse video task status & result URL (no extra charge)
  * - GET    /api/usage                   -> Visitor real-usage ledger
  * - GET    /api/stats                   -> Aggregated attribution stats (by source/channel & by gameId/work)
@@ -21,6 +21,7 @@
 
 const ALLOWED_MODELS = new Set(['deepseek-chat', 'deepseek-reasoner']);
 const ALLOWED_PIXVERSE_MODELS = new Set(['v3.5', 'v4.5', 'v5']);
+const ALLOWED_PIXVERSE_TRANSITION_MODELS = new Set(['v5', 'v6', 'pixverse-c1']);
 const ALLOWED_PIXVERSE_QUALITIES = new Set(['360p', '540p', '720p']);
 const ALLOWED_ASPECT_RATIOS = new Set(['16:9', '9:16', '1:1', '3:4', '4:3']);
 const DAILY_PUBLISH_LIMIT = 20;
@@ -1075,26 +1076,53 @@ export async function onRequest(context) {
     }
 
     const isI2V = Boolean(imgId);
-    const endpoint = isI2V
-      ? 'https://app-api.pixverse.ai/openapi/v2/video/img/generate'
-      : env.PIXVERSE_ENDPOINT || 'https://app-api.pixverse.ai/openapi/v2/video/text/generate';
+    const modeRaw = String(payload.mode || '').toLowerCase();
+    const wantsLoop =
+      payload.loop === true ||
+      payload.loop === 'true' ||
+      modeRaw === 'transition' ||
+      modeRaw === 'loop' ||
+      Boolean(payload.last_frame_img);
+    const isLoop = wantsLoop && isI2V;
+    if (wantsLoop && !isI2V) {
+      return jsonResponse({ error: 'loop requires a source image (image_base64, image_url or img_id)' }, 400);
+    }
 
-    const upstreamBody = isI2V
+    // Seamless idle loop: first and last keyframe are the SAME uploaded image,
+    // so the clip starts and ends on the identical portrait (locked framing).
+    const loopModel = ALLOWED_PIXVERSE_TRANSITION_MODELS.has(payload.model) ? payload.model : 'v6';
+    const endpoint = isLoop
+      ? 'https://app-api.pixverse.ai/openapi/v2/video/transition/generate'
+      : isI2V
+        ? 'https://app-api.pixverse.ai/openapi/v2/video/img/generate'
+        : env.PIXVERSE_ENDPOINT || 'https://app-api.pixverse.ai/openapi/v2/video/text/generate';
+
+    const upstreamBody = isLoop
       ? {
-          img_id: Number(imgId) || imgId,
+          first_frame_img: Number(imgId) || imgId,
+          last_frame_img: Number(imgId) || imgId,
           prompt,
           duration,
-          model,
+          model: loopModel,
           quality,
-          motion_mode: payload.motion_mode === 'fast' ? 'fast' : 'normal',
+          generate_audio_switch: false,
         }
-      : {
-          prompt,
-          aspect_ratio: aspectRatio,
-          duration,
-          model,
-          quality,
-        };
+      : isI2V
+        ? {
+            img_id: Number(imgId) || imgId,
+            prompt,
+            duration,
+            model,
+            quality,
+            motion_mode: payload.motion_mode === 'fast' ? 'fast' : 'normal',
+          }
+        : {
+            prompt,
+            aspect_ratio: aspectRatio,
+            duration,
+            model,
+            quality,
+          };
 
     const upstream = await fetch(endpoint, {
       method: 'POST',
@@ -1129,7 +1157,7 @@ export async function onRequest(context) {
       pushRecent(billed, {
         ts: Date.now(),
         service: 'pixverse',
-        kind: isImage ? 'image' : isI2V ? 'i2v' : 't2v',
+        kind: isImage ? 'image' : isLoop ? 'loop' : isI2V ? 'i2v' : 't2v',
         source: attr.source,
         ...(attr.gameId ? { gameId: attr.gameId } : {}),
         costUsd: unitCost,
