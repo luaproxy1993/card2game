@@ -832,3 +832,43 @@
     min-height: 64px;
   }
 }
+
+/* Full-frame PixVerse idle loop from an uploaded character card */
+.play-pixverse-full {
+  z-index: 2;
+  object-fit: cover;
+  object-position: center top;
+}
+
+.play-idle-pill {
+  position: absolute;
+  top: calc(var(--head) + 52px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9;
+  max-width: 86%;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font: 12px/1.4 var(--sans);
+  color: #fff4df;
+  background: rgba(20, 18, 16, 0.62);
+  border: 1px solid rgba(237, 139, 44, 0.45);
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.play-idle-pill.failed,
+.play-idle-pill.quota {
+  border-color: rgba(255, 255, 255, 0.25);
+  opacity: 0.9;
+}
+
+.play-speech {
+  min-height: 0;
+  pointer-events: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+}

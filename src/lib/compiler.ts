@@ -75,33 +75,48 @@ function defaultLocationsForMode(
   ];
 }
 
-function splitFirstMes(firstMes: string, charName: string): { narration: string; speech: string } {
+/**
+ * Keep the card's original opening verbatim. Paragraphs stay intact; nothing is
+ * shortened, and no stock line is invented when the card has no first_mes.
+ */
+function splitFirstMes(firstMes: string, charName: string): { narration: string; speech: string; paragraphs: string[] } {
   const cleaned = firstMes.replace(/\{\{char\}\}/gi, charName).replace(/\{\{user\}\}/gi, '你').trim();
   if (!cleaned) {
-    return {
-      narration: `${charName}抬眼看向你，停下了手里的动作。`,
-      speech: '总算来了？先坐吧，有件事正好想问你。',
-    };
+    return { narration: '', speech: '', paragraphs: [`${charName}看向你。`] };
   }
-  const quoteMatch = cleaned.match(/[「“"]([^」”"]{4,180})[」”"]/);
-  if (quoteMatch) {
-    const speech = quoteMatch[1].trim();
-    const rest = cleaned.replace(quoteMatch[0], '').replace(/[*_]+/g, '').trim();
-    return {
-      narration: rest.slice(0, 140) || `${charName}看着你，神色平静地开口。`,
-      speech,
-    };
-  }
-  if (cleaned.length <= 100) {
-    return {
-      narration: `${charName}转过身，目光落到你身上。`,
-      speech: cleaned,
-    };
-  }
+  const paragraphs = cleaned.split(/\n\s*\n/).map((x) => x.trim()).filter(Boolean);
+  return { narration: cleaned, speech: '', paragraphs: paragraphs.length ? paragraphs : [cleaned] };
+}
+
+function originalCardFields(raw: ImportedCardRaw) {
   return {
-    narration: cleaned.slice(0, 110) + '……',
-    speech: '别光站着，先过来坐吧。',
+    name: raw.name || '',
+    description: raw.description || '',
+    personality: raw.personality || '',
+    scenario: raw.scenario || '',
+    firstMes: raw.firstMes || '',
+    mesExample: raw.mesExample || '',
+    systemPrompt: raw.systemPrompt || '',
+    postHistoryInstructions: raw.postHistoryInstructions || '',
+    creatorNotes: raw.creatorNotes || '',
+    alternateGreetings: raw.alternateGreetings || [],
+    loreEntries: raw.loreEntries || [],
   };
+}
+
+/** Full original card instructions, verbatim, for the live game master. */
+export function buildOriginalSystemPrompt(raw: ImportedCardRaw, charName: string): string {
+  const parts: string[] = [`你正在运行一个互动文字游戏，扮演角色「${charName}」。`];
+  if (raw.systemPrompt?.trim()) parts.push(`【原卡系统指令 system_prompt】\n${raw.systemPrompt.trim()}`);
+  if (raw.description.trim()) parts.push(`【角色设定 description】\n${raw.description.trim()}`);
+  if (raw.personality.trim()) parts.push(`【性格 personality】\n${raw.personality.trim()}`);
+  if (raw.scenario.trim()) parts.push(`【场景 scenario】\n${raw.scenario.trim()}`);
+  if (raw.mesExample.trim()) parts.push(`【对话示例 mes_example】\n${raw.mesExample.trim()}`);
+  if (raw.loreEntries.length) parts.push(`【世界书 character_book / lorebook（全部 ${raw.loreEntries.length} 条）】\n${raw.loreEntries.join('\n\n')}`);
+  if (raw.postHistoryInstructions?.trim()) parts.push(`【历史后指令 post_history_instructions】\n${raw.postHistoryInstructions.trim()}`);
+  if (!raw.systemPrompt?.trim() && !raw.description.trim() && !raw.personality.trim()) parts.push('【角色与世界观】\n原创互动剧场');
+  parts.push(NATURAL_SPOKEN_CHINESE_RULE);
+  return parts.join('\n\n');
 }
 
 export function extractRawFromPromptText(promptText: string): ImportedCardRaw {
@@ -117,9 +132,9 @@ export function extractRawFromPromptText(promptText: string): ImportedCardRaw {
 
   return {
     name,
-    description: text.slice(0, 1400),
+    description: text,
     personality: '鲜明、有主见、自然口语表达',
-    scenario: lines.slice(0, 3).join(' ').slice(0, 220),
+    scenario: '',
     firstMes: '',
     mesExample: '',
     loreEntries: [],
@@ -147,25 +162,19 @@ export function compileCardLocally(
   const backdropUrl = assetPath(THEME_FALLBACK_BG[hudTheme] || THEME_FALLBACK_BG.obsidian_gold);
   const portraitUrl = raw.portraitDataUrl || '';
   const coverUrl = portraitUrl || backdropUrl;
-  const { narration, speech } = splitFirstMes(raw.firstMes, charName);
+  const { narration, speech, paragraphs: openingParagraphsFull } = splitFirstMes(raw.firstMes, charName);
   const locations = defaultLocationsForMode(shellMode, raw.scenario || raw.description, backdropUrl);
   const stats = defaultStatsForMode(shellMode);
   const modeLabel =
     shellMode === 'adventure' ? '探索冒险' : shellMode === 'raising' ? '数值养成' : '剧场陪伴';
 
-  const summary = [raw.description, raw.scenario, ...raw.loreEntries.slice(0, 3)]
+  const summary = [raw.description, raw.scenario, raw.personality, ...raw.loreEntries]
     .filter(Boolean)
-    .join('\n')
-    .slice(0, 1200);
+    .join('\n');
 
-  const systemPrompt = `你正在运行一个互动文字游戏，扮演角色「${charName}」。
-【角色与世界观】
-${summary || '原创互动剧场'}
-【性格与说话风格】
-${raw.personality || '鲜活自然、有自己的脾气与主见'}
-${NATURAL_SPOKEN_CHINESE_RULE}`;
+  const systemPrompt = buildOriginalSystemPrompt(raw, charName);
 
-  const openingParagraphs = [narration, `“${speech}”`].filter(Boolean);
+  const openingParagraphs = openingParagraphsFull;
 
   return {
     id: `c2g-${Date.now().toString(36)}`,
@@ -183,7 +192,7 @@ ${NATURAL_SPOKEN_CHINESE_RULE}`;
         id: 'npc_main',
         name: charName,
         role: raw.tags[0] || modeLabel + '主角',
-        personality: raw.personality.slice(0, 800) || '克制有主见',
+        personality: raw.personality || '克制有主见',
         speechStyle: '自然口语',
         bustUrl: portraitUrl,
         homeScene: locations[0].id,
@@ -192,7 +201,7 @@ ${NATURAL_SPOKEN_CHINESE_RULE}`;
     portraitUrl,
     backdropUrl,
     worldSummary: summary || `与${charName}展开的一段互动故事。`,
-    speechStyle: raw.personality.slice(0, 800) || '自然口语、简短利落、符合角色性格',
+    speechStyle: raw.personality || '自然口语、简短利落、符合角色性格',
     systemPrompt,
     turn: 0,
     timeLabel: '第 0 回合',
@@ -226,6 +235,8 @@ ${NATURAL_SPOKEN_CHINESE_RULE}`;
     ],
     createdAt: Date.now(),
     sourceKind: raw.sourceKind,
+    cardSource: originalCardFields(raw),
+    ...(raw.metadataMissing ? { metadataMissing: true } : {}),
   };
 }
 
@@ -250,9 +261,9 @@ export async function callChatCompletion(
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      reject(new Error('DeepSeek 响应超时（45 秒），请稍后重试'));
+      reject(new Error('DeepSeek 响应超时（90 秒），请稍后重试'));
       controller.abort();
-    }, 45000);
+    }, 90000);
   });
   try {
     return await Promise.race([
@@ -282,7 +293,7 @@ async function callChatCompletionInner(
       body: JSON.stringify({
         model: apiConfig.model || 'deepseek-chat',
         messages,
-        max_tokens: Math.min(maxTokens, 1200),
+        max_tokens: Math.min(maxTokens, 4000),
         temperature: 0.8,
       }),
     });
@@ -315,7 +326,7 @@ async function callChatCompletionInner(
       body: JSON.stringify({
         model: apiConfig.model || 'deepseek-chat',
         messages,
-        max_tokens: Math.min(maxTokens, 1200),
+        max_tokens: Math.min(maxTokens, 4000),
         temperature: 0.8,
       }),
     });
@@ -334,17 +345,13 @@ async function callChatCompletionInner(
   throw new Error('当前为离线体验模式');
 }
 
+/** All lore entries; only extremely large books are trimmed, and only for the structure request. */
 function selectLoreForCompiler(entries: string[] | undefined): string[] {
-  const source = (entries || []).filter((entry) => typeof entry === 'string' && entry.trim()).slice(0, 8);
-  const out: string[] = [];
-  let remaining = 1500;
-  for (let i = 0; i < source.length; i++) {
-    const budget = Math.floor(remaining / (source.length - i));
-    const entry = source[i].slice(0, budget);
-    if (entry) out.push(entry);
-    remaining -= entry.length;
-  }
-  return out;
+  const source = (entries || []).filter((entry) => typeof entry === 'string' && entry.trim());
+  const total = source.reduce((n, e) => n + e.length, 0);
+  if (total <= 60000) return source;
+  const budget = Math.floor(60000 / source.length);
+  return source.map((entry) => entry.slice(0, Math.max(400, budget)));
 }
 
 export async function compileCardToGame(
@@ -370,6 +377,7 @@ export async function compileCardToGame(
 
   const compilerPrompt = `你是 Card2Game 游戏编译器。请把下面导入的角色卡/文游设定编译成简体中文互动游戏 JSON。
 ${NATURAL_SPOKEN_CHINESE_RULE}
+只负责搭建界面结构（场景、数值、初始选项、目标、口吻），不要改写或缩写原卡的开场白与原卡指令。
 只输出严格 JSON：
 {
   "title": "6-16字中文游戏名",
@@ -380,8 +388,6 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
   "objective": "15-36字当前目标",
   "locations": [{"id":"loc-1","name":"地点名","description":"一句描写","atmosphere":"氛围"}],
   "stats": [{"id":"stat-1","label":"2-4字数值名","value":30,"min":0,"max":100}],
-  "openingNarration": "1-2句画面与动作旁白",
-  "openingSpeech": "角色第一句自然口语台词",
   "choices": [{"id":"c1","label":"短选项1"},{"id":"c2","label":"短选项2"},{"id":"c3","label":"短选项3"}]
 }`;
 
@@ -394,10 +400,11 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
           role: 'user',
           content: JSON.stringify({
             name: raw.name,
-            description: raw.description.slice(0, 2800),
-            personality: raw.personality.slice(0, 800),
-            scenario: raw.scenario.slice(0, 1000),
-            firstMes: raw.firstMes.slice(0, 800),
+            description: raw.description,
+            personality: raw.personality,
+            scenario: raw.scenario,
+            firstMes: raw.firstMes,
+            systemPrompt: raw.systemPrompt || '',
             loreEntries: selectLoreForCompiler(raw.loreEntries),
           }),
         },
@@ -436,8 +443,17 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
         : localBase.choices;
 
     const characterName = String(parsed.characterName || localBase.characterName);
-    const openingNarration = String(parsed.openingNarration || localBase.currentNarration);
-    const openingSpeech = String(parsed.openingSpeech || localBase.currentSpeech);
+    // The original first_mes is always kept verbatim. DeepSeek may only write an
+    // opening when the imported card / prompt has no first_mes at all.
+    const hasOriginalOpening = Boolean(raw.firstMes && raw.firstMes.trim());
+    const aiNarration = typeof parsed.openingNarration === 'string' ? parsed.openingNarration.trim() : '';
+    const aiSpeech = typeof parsed.openingSpeech === 'string' ? parsed.openingSpeech.trim() : '';
+    const useAiOpening = !hasOriginalOpening && Boolean(aiNarration || aiSpeech);
+    const openingNarration = useAiOpening ? aiNarration : localBase.currentNarration;
+    const openingSpeech = useAiOpening ? aiSpeech : localBase.currentSpeech;
+    const openingParagraphs = useAiOpening
+      ? [aiNarration, aiSpeech ? `“${aiSpeech}”` : ''].filter(Boolean)
+      : localBase.log[0]?.paragraphs || [openingNarration].filter(Boolean);
 
     const compiled: GamePackage = {
       ...localBase,
@@ -447,7 +463,7 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
       cast: localBase.cast.map((m, i) =>
         i === 0 ? { ...m, name: characterName, role: String(parsed.characterRole || m.role) } : m
       ),
-      worldSummary: String(parsed.worldSummary || localBase.worldSummary),
+      worldSummary: localBase.worldSummary,
       speechStyle: String(parsed.speechStyle || localBase.speechStyle),
       objective: String(parsed.objective || localBase.objective),
       currentLocationId: locations[0].id,
@@ -462,7 +478,7 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
           id: `open-${Date.now().toString(36)}`,
           role: 'narrator',
           speaker: characterName,
-          paragraphs: [openingNarration, `“${openingSpeech}”`].filter(Boolean),
+          paragraphs: openingParagraphs,
           turn: 0,
           locationName: locations[0].name,
           timestamp: Date.now(),

@@ -104,8 +104,28 @@ export interface GamePackage {
   choices: ChoiceOption[];
   log: LogEntry[];
   pixverseVideoUrl?: string;
+  /** 'full' = opaque full-frame PixVerse i2v loop of the uploaded card image. */
+  pixverseVideoKind?: 'full' | 'bust';
   createdAt: number;
   sourceKind?: 'showcase' | 'png' | 'json' | 'prompt';
+  /** Original imported card fields, kept verbatim for live play. */
+  cardSource?: CardSourceFields;
+  /** True when an uploaded image had no character-card metadata. */
+  metadataMissing?: boolean;
+}
+
+export interface CardSourceFields {
+  name: string;
+  description: string;
+  personality: string;
+  scenario: string;
+  firstMes: string;
+  mesExample: string;
+  systemPrompt: string;
+  postHistoryInstructions: string;
+  creatorNotes: string;
+  alternateGreetings: string[];
+  loreEntries: string[];
 }
 
 export interface ImportedCardRaw {
@@ -120,6 +140,12 @@ export interface ImportedCardRaw {
   portraitDataUrl?: string;
   sourceKind: 'png' | 'json' | 'prompt';
   rawGamePackage?: GamePackage;
+  systemPrompt?: string;
+  postHistoryInstructions?: string;
+  creatorNotes?: string;
+  alternateGreetings?: string[];
+  /** True when an uploaded image contained no character-card metadata. */
+  metadataMissing?: boolean;
 }
 
 export interface SaveSlot {

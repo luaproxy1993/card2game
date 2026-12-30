@@ -190,7 +190,26 @@ export async function runGameTurn(
     .map((e) => `[${e.speaker || '旁白'}] ${e.paragraphs.join(' ')}`)
     .join('\n');
 
-  const systemPrompt = `${game.systemPrompt}
+  const src = game.cardSource;
+  const originalCard = src
+    ? [
+        src.systemPrompt ? `【原卡系统指令 system_prompt】\n${src.systemPrompt}` : '',
+        src.description ? `【角色设定 description】\n${src.description}` : '',
+        src.personality ? `【性格 personality】\n${src.personality}` : '',
+        src.scenario ? `【场景 scenario】\n${src.scenario}` : '',
+        src.mesExample ? `【对话示例 mes_example】\n${src.mesExample}` : '',
+        src.firstMes ? `【原卡开场 first_mes】\n${src.firstMes}` : '',
+        src.loreEntries?.length ? `【世界书（全部 ${src.loreEntries.length} 条）】\n${src.loreEntries.join('\n\n')}` : '',
+        src.postHistoryInstructions ? `【历史后指令 post_history_instructions】\n${src.postHistoryInstructions}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n')
+    : '';
+  // game.systemPrompt already embeds the original card; append cardSource only if it is missing there.
+  const missingOriginal =
+    originalCard && src && ![src.description, src.systemPrompt, src.firstMes].some((t) => t && game.systemPrompt.includes(t.trim()));
+
+  const systemPrompt = `${game.systemPrompt}${missingOriginal ? `\n\n${originalCard}` : ''}
 
 ${NATURAL_SPOKEN_CHINESE_RULE}
 
@@ -203,10 +222,10 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
 
 严格只输出 JSON：
 {
-  "narration": "1-2句画面与动作旁白",
+  "narration": "画面与动作旁白（可按原卡指令要求的篇幅书写）",
   "speaker": "${game.characterName}",
   "castId": "${game.activeCastId}",
-  "speech": "角色自然口语台词（1-3句，绝不复述场景）",
+  "speech": "角色自然口语台词（绝不复述场景；篇幅遵循原卡指令，没有规定时 1-3 句）",
   "locationId": "若移动则填目标地点 id，否则留空",
   "statChanges": { "${game.stats[0]?.id || '信任'}": 5 },
   "addItems": [],
@@ -224,7 +243,7 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
         { role: 'system', content: systemPrompt },
         { role: 'user', content: `近期剧情：\n${recentLog}\n\n玩家行动：${actionText}` },
       ],
-      900
+      3200
     );
     const parsed = parseJsonLoose(content);
     const nextTurn = game.turn + 1;

@@ -169,7 +169,7 @@ export async function extractCharaJsonFromPngBuffer(
   }
 
   let offset = 8;
-  type Candidate = { keyword: 'ccv3' | 'chara'; payload?: string; error?: Error };
+  type Candidate = { keyword: string; known: boolean; payload?: string; error?: Error };
   const candidates: Candidate[] = [];
 
   while (offset + 12 <= bytes.length) {
@@ -182,10 +182,11 @@ export async function extractCharaJsonFromPngBuffer(
       if (type === 'tEXt' || type === 'zTXt' || type === 'iTXt') {
         const partial = bytes.subarray(dataStart, Math.min(bytes.length, dataStart + 80));
         const nul = partial.indexOf(0);
-        const keyword = nul > 0 ? decodeLatin1(partial.subarray(0, nul)).toLowerCase() : '';
+        const keyword = nul > 0 ? decodeLatin1(partial.subarray(0, nul)).trim().toLowerCase() : '';
         if (keyword === 'chara' || keyword === 'ccv3') {
           candidates.push({
             keyword,
+            known: true,
             error: new Error(`PNG 角色卡的 ${keyword} 元数据不完整，文件可能未下载完整，请重新下载或导出后上传。`),
           });
         }
@@ -196,9 +197,12 @@ export async function extractCharaJsonFromPngBuffer(
     if (type === 'tEXt' || type === 'zTXt' || type === 'iTXt') {
       const chunk = bytes.subarray(dataStart, dataEnd);
       const nul1 = chunk.indexOf(0);
-      const key = nul1 > 0 ? decodeLatin1(chunk.subarray(0, nul1)).toLowerCase() : '';
-      if (key === 'chara' || key === 'ccv3') {
+      const key = nul1 > 0 ? decodeLatin1(chunk.subarray(0, nul1)).trim().toLowerCase() : '';
+      // Read every text chunk: besides "chara"/"ccv3", some exporters store the card JSON
+      // under another keyword. Unknown keywords are only used if their payload is card JSON.
+      if (nul1 > 0) {
         const keyword = key;
+        const known = key === 'chara' || key === 'ccv3';
         try {
           let payload: string;
           if (type === 'tEXt') {
@@ -244,10 +248,12 @@ export async function extractCharaJsonFromPngBuffer(
               throw new Error(`PNG 角色卡的 ${keyword} 元数据压缩标记无效，请重新导出后上传。`);
             }
           }
-          candidates.push({ keyword, payload });
+          candidates.push({ keyword, known, payload });
         } catch (e) {
+          if (!known) continue;
           candidates.push({
             keyword,
+            known,
             error: e instanceof Error ? e : new Error(`PNG 角色卡的 ${keyword} 元数据读取失败，请重新导出后上传。`),
           });
         }
@@ -263,8 +269,8 @@ export async function extractCharaJsonFromPngBuffer(
 
   // Prefer V3 metadata, but keep a valid V1/V2 card if the V3 copy is damaged.
   const ordered = [
-    ...candidates.filter((c) => c.keyword === 'ccv3').reverse(),
-    ...candidates.filter((c) => c.keyword === 'chara').reverse(),
+    ...candidates.filter((c) => c.known && c.keyword === 'ccv3').reverse(),
+    ...candidates.filter((c) => c.known && c.keyword === 'chara').reverse(),
   ];
   const errors: string[] = [];
   for (const candidate of ordered) {
@@ -276,29 +282,88 @@ export async function extractCharaJsonFromPngBuffer(
       if (!errors.includes(message)) errors.push(message);
     }
   }
-  throw new Error(errors.join(' '));
+  if (ordered.length > 0) throw new Error(errors.join(' '));
+
+  // No usable chara/ccv3 chunk: look for card JSON stored under any other text keyword.
+  for (const candidate of [...candidates.filter((c) => !c.known)].reverse()) {
+    if (candidate.error || !candidate.payload) continue;
+    const obj = tryParseCardPayload(candidate.payload);
+    if (obj && looksLikeCharacterCard(obj)) return obj;
+  }
+  return null;
+}
+
+function tryParseCardPayload(payload: string): Record<string, unknown> | null {
+  const trimmed = stripBom(payload).replace(/[\s\u0000]+$/, '').trim();
+  if (!trimmed) return null;
+  const attempts = [trimmed];
+  if (!trimmed.startsWith('{')) {
+    try {
+      attempts.push(decodeBase64ToUtf8(trimmed));
+    } catch {
+      // not base64
+    }
+  }
+  for (const text of attempts) {
+    try {
+      const parsed = parseCardJson(text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+    } catch {
+      // try next form
+    }
+  }
+  return null;
+}
+
+function looksLikeCharacterCard(obj: Record<string, unknown>): boolean {
+  const data =
+    obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)
+      ? (obj.data as Record<string, unknown>)
+      : obj;
+  const keys = ['name', 'char_name', 'description', 'char_persona', 'first_mes', 'char_greeting', 'personality', 'scenario'];
+  const hits = keys.filter((k) => typeof data[k] === 'string' && (data[k] as string).trim()).length;
+  return hits >= 2 || (typeof obj.spec === 'string' && /chara_card/i.test(obj.spec));
 }
 
 function asString(v: unknown): string {
   return typeof v === 'string' ? v.trim() : '';
 }
 
+function loreList(book: unknown): Array<Record<string, unknown>> {
+  if (!book || typeof book !== 'object') return [];
+  const entries = (book as { entries?: unknown }).entries;
+  if (!entries || typeof entries !== 'object') return [];
+  const list = Array.isArray(entries) ? entries : Object.values(entries as Record<string, unknown>);
+  return list.filter((e): e is Record<string, unknown> => Boolean(e) && typeof e === 'object');
+}
+
+/** Every character_book / lorebook entry, full content (no count or length cap). */
 function extractLoreEntries(cardData: Record<string, unknown>): string[] {
-  const book = cardData.character_book as
-    | { entries?: Array<Record<string, unknown>> | Record<string, Record<string, unknown>> }
-    | undefined;
-  if (!book || typeof book !== 'object' || !book.entries || typeof book.entries !== 'object') return [];
-  const list = Array.isArray(book.entries)
-    ? book.entries
-    : Object.values(book.entries);
+  const books = [cardData.character_book, cardData.lorebook, cardData.world_book];
   const out: string[] = [];
-  for (const entry of list) {
-    if (!entry || typeof entry !== 'object') continue;
-    const content = asString(entry.content || entry.comment || entry.name);
-    if (content) out.push(content.slice(0, 260));
-    if (out.length >= 8) break;
+  const seen = new Set<string>();
+  for (const book of books) {
+    for (const entry of loreList(book)) {
+      if (entry.enabled === false || entry.disable === true) continue;
+      const content = asString(entry.content);
+      const title = asString(entry.comment || entry.name);
+      const keys = Array.isArray(entry.keys)
+        ? entry.keys.map((k) => String(k)).filter(Boolean)
+        : Array.isArray(entry.key)
+          ? (entry.key as unknown[]).map((k) => String(k)).filter(Boolean)
+          : [];
+      const head = [title, keys.length ? `关键词：${keys.join('、')}` : ''].filter(Boolean).join(' · ');
+      const text = [head, content].filter(Boolean).join('\n') || asString(entry.comment || entry.name);
+      if (!text || seen.has(text)) continue;
+      seen.add(text);
+      out.push(text);
+    }
   }
   return out;
+}
+
+function stringList(v: unknown): string[] {
+  return Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? x.trim() : '')).filter(Boolean) : [];
 }
 
 export function normalizeCardObject(
@@ -378,6 +443,10 @@ export function normalizeCardObject(
     tags: rawTags,
     portraitDataUrl,
     sourceKind,
+    systemPrompt: asString(data.system_prompt),
+    postHistoryInstructions: asString(data.post_history_instructions),
+    creatorNotes: asString(data.creator_notes || data.creatorcomment),
+    alternateGreetings: stringList(data.alternate_greetings),
   };
 }
 
@@ -507,14 +576,15 @@ async function parsePlainPortrait(file: File, format: string): Promise<ImportedC
   return {
     name: baseName,
     description: `从 ${format} 图片立绘导入的角色（未包含角色设定，可在下方补充设定或直接开玩）。`,
-    personality: '克制、有主见、说话直接',
-    scenario: '雨后的黄昏，你们在旧街角再次碰面。',
-    firstMes: '总算来了，我还以为你今天会放我鸽子。',
+    personality: '',
+    scenario: '',
+    firstMes: '',
     mesExample: '',
     loreEntries: [],
     tags: ['图片导入'],
     portraitDataUrl,
     sourceKind: 'png',
+    metadataMissing: true,
   };
 }
 
@@ -570,11 +640,7 @@ export async function parseUploadedCardFile(file: File): Promise<ImportedCardRaw
 
     // Keep more of a long upload available to the compiler instead of dropping everything after 1400 chars.
     if (text.length > raw.description.length) {
-      raw.description = text.slice(0, 2800);
-      const rest = text.slice(2800);
-      for (let i = 0; i < rest.length && raw.loreEntries.length < 8; i += 260) {
-        raw.loreEntries.push(rest.slice(i, i + 260));
-      }
+      raw.description = text;
     }
     return raw;
   }
@@ -609,14 +675,15 @@ export async function parseUploadedCardFile(file: File): Promise<ImportedCardRaw
       return {
         name: baseName,
         description: '从图片立绘导入的角色（未在 PNG 中检测到 SillyTavern chara 元数据，可在下方补充设定或直接开玩）。',
-        personality: '克制、有主见、说话直接',
-        scenario: '雨后的黄昏，你们在旧街角再次碰面。',
-        firstMes: '总算来了，我还以为你今天会放我鸽子。',
+        personality: '',
+        scenario: '',
+        firstMes: '',
         mesExample: '',
         loreEntries: [],
         tags: ['图片导入'],
         portraitDataUrl,
         sourceKind: 'png',
+        metadataMissing: true,
       };
     }
     return normalizeCardObject(charaObj, 'png', portraitDataUrl);

@@ -31,11 +31,13 @@ import type { SplatOrbitTarget } from './SplatStage';
 const SplatStage = lazy(() => import('./SplatStage'));
 const SPLAT_PREF_KEY = 'c2g:3dgs-enabled';
 import type { GamePackage, HudThemeId, LogEntry, StatDeltaToast } from '../types';
+import type { IdleLoopState } from '../lib/pixverseIdle';
 
 interface Props {
   game: GamePackage;
   busy: boolean;
   pixverseBusy: boolean;
+  idleLoopState?: IdleLoopState | null;
   recentDeltas: Record<string, number>;
   deltaToasts: StatDeltaToast[];
   onBack: () => void;
@@ -60,6 +62,7 @@ export const PlayView: React.FC<Props> = ({
   game,
   busy,
   pixverseBusy,
+  idleLoopState,
   deltaToasts,
   onBack,
   onAction,
@@ -130,8 +133,17 @@ export const PlayView: React.FC<Props> = ({
       return next;
     });
   }, []);
+  const fullFrameLoop =
+    game.pixverseVideoUrl && (game.pixverseVideoKind === 'full' || game.sourceKind !== 'showcase')
+      ? game.pixverseVideoUrl
+      : '';
+  const bustLoopUrl = game.pixverseVideoUrl && !fullFrameLoop ? game.pixverseVideoUrl : '';
   const sbsUrl =
     !game.pixverseVideoUrl && activeCast?.idleLoopUrl ? activeCast.idleLoopUrl : '';
+  const idlePill =
+    idleLoopState && idleLoopState.gameId === game.id && game.sourceKind !== 'showcase'
+      ? idleLoopState
+      : null;
 
   // Latest on-stage narrator/character beat (never show a raw player bubble on stage)
   const latestBeat: LogEntry | null = useMemo(() => {
@@ -388,9 +400,37 @@ export const PlayView: React.FC<Props> = ({
           </Suspense>
         )}
 
+        {/* Full-frame PixVerse idle loop generated from an uploaded character card */}
+        {fullFrameLoop && (
+          <video
+            key={fullFrameLoop}
+            ref={pixverseVideoRef}
+            className="play-bg-media play-pixverse-full"
+            src={fullFrameLoop}
+            poster={bustUrl || undefined}
+            autoPlay
+            loop
+            muted
+            playsInline
+            preload="auto"
+            onCanPlay={(e) => {
+              const p = e.currentTarget.play();
+              if (p && typeof p.catch === 'function') p.catch(() => setAutoplayBlocked(true));
+            }}
+          />
+        )}
+
+        {idlePill && idlePill.phase !== 'ready' && idlePill.phase !== 'idle' && (
+          <div className={`play-idle-pill ${idlePill.phase}`} role="status" aria-live="polite">
+            {idlePill.phase === 'generating'
+              ? 'PixVerse 动态循环生成中…'
+              : idlePill.message || 'PixVerse 动态循环暂未生成，保留静态立绘'}
+          </div>
+        )}
+
         {/* Layer 2: Character transparent bust / SBS packed-alpha video */}
         <div className="play-actor" id="play-actor">
-          {game.pixverseVideoUrl ? (
+          {bustLoopUrl ? (
             <video
               ref={pixverseVideoRef}
               className="play-bust"
@@ -402,7 +442,7 @@ export const PlayView: React.FC<Props> = ({
             />
           ) : (
             <>
-              {bustUrl && (
+              {bustUrl && !fullFrameLoop && (
                 <img
                   ref={bustRef}
                   className="play-bust bust-transparent"
@@ -947,9 +987,13 @@ export const PlayView: React.FC<Props> = ({
                       </span>
                       <span className="play-row-text">
                         <span>
-                          {pixverseBusy ? '正在生成动态画面…' : '生成动态画面（PixVerse）'}
+                          {pixverseBusy
+                            ? 'PixVerse 动态循环生成中…'
+                            : game.pixverseVideoUrl
+                              ? '重绘动态循环'
+                              : '生成 PixVerse 动态循环'}
                         </span>
-                        <small>按需为当前角色生成动态循环</small>
+                        <small>用 PixVerse 让当前立绘动起来，生成后自动循环播放</small>
                       </span>
                       <ChevronRight size={18} className="play-row-arrow" />
                     </button>

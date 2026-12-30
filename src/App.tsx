@@ -11,8 +11,15 @@ import { PlayView } from './components/PlayView';
 import { SaveManagerModal } from './components/SaveManagerModal';
 import { ShareModal } from './components/ShareModal';
 import { StudioInspectorView } from './components/StudioInspectorView';
-import { fetchGameFromCloud } from './lib/cloudSync';
-import { requestPixverseVisual, runGameTurn } from './lib/engine';
+import { fetchGameFromCloud, updateGameInCloud } from './lib/cloudSync';
+import { runGameTurn } from './lib/engine';
+import {
+  canUsePixverse,
+  isIdleLoopCandidate,
+  PixverseQuotaError,
+  runIdleLoopJob,
+  type IdleLoopState,
+} from './lib/pixverseIdle';
 import { buildStandaloneHtml } from './lib/htmlExporter';
 import { loadShowcaseGames } from './lib/showcaseLoader';
 import {
@@ -79,6 +86,9 @@ export const App: React.FC = () => {
 
   const [turnBusy, setTurnBusy] = useState(false);
   const [pixverseBusy, setPixverseBusy] = useState(false);
+  const [idleLoopState, setIdleLoopState] = useState<IdleLoopState | null>(null);
+  const apiConfigRef = useRef(apiConfig);
+  apiConfigRef.current = apiConfig;
   const [recentDeltas, setRecentDeltas] = useState<Record<string, number>>({});
   const [deltaToasts, setDeltaToasts] = useState<StatDeltaToast[]>([]);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -285,8 +295,19 @@ export const App: React.FC = () => {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
     }
     if (view !== 'play' && view !== 'studio') returnViewRef.current = view;
-    setActiveGame(structuredClone(g));
+    const opened = structuredClone(g);
+    setActiveGame(opened);
     setView('play');
+    if (!opened.pixverseVideoUrl && opened.sourceKind !== 'showcase') {
+      // A background PixVerse loop may have finished after this copy was created.
+      void getWork(opened.id).then((work) => {
+        const url = work?.game?.pixverseVideoUrl;
+        if (!url || activeGameRef.current?.id !== opened.id || activeGameRef.current.pixverseVideoUrl) return;
+        const next = { ...activeGameRef.current, pixverseVideoUrl: url, pixverseVideoKind: work?.game?.pixverseVideoKind };
+        activeGameRef.current = next;
+        setActiveGame(next);
+      });
+    }
     void touchWork(g.id, { lastPlayedAt: Date.now() }).then(() => listWorks().then(setWorks));
     if (!opts?.fresh) {
       // Resume locally saved progress, if any. Auto-save waits until this settles.
@@ -294,7 +315,14 @@ export const App: React.FC = () => {
       void getPlaySave(g.id)
         .then((save) => {
           if (save?.snapshot && activeGameRef.current?.id === g.id) {
-            setActiveGame(structuredClone(save.snapshot));
+            const snap = structuredClone(save.snapshot);
+            const live = activeGameRef.current;
+            // Keep a PixVerse loop that finished while the saved progress was loading.
+            if (!snap.pixverseVideoUrl && live.pixverseVideoUrl) {
+              snap.pixverseVideoUrl = live.pixverseVideoUrl;
+              snap.pixverseVideoKind = live.pixverseVideoKind;
+            }
+            setActiveGame(snap);
           }
         })
         .finally(() => {
@@ -417,21 +445,74 @@ export const App: React.FC = () => {
     notify(`已切换到角色：${c.name}`);
   };
 
-  const handleTriggerPixverse = async () => {
-    if (!activeGame || pixverseBusy) return;
-    setPixverseBusy(true);
+  const persistIdleLoop = async (gameId: string, videoUrl: string) => {
+    const patch = { pixverseVideoUrl: videoUrl, pixverseVideoKind: 'full' as const };
+    if (activeGameRef.current?.id === gameId) {
+      const next = { ...activeGameRef.current, ...patch };
+      activeGameRef.current = next;
+      setActiveGame(next);
+    }
     try {
-      const res = await requestPixverseVisual(activeGame, apiConfig);
-      if (res.videoUrl) {
-        setActiveGame({ ...activeGame, pixverseVideoUrl: res.videoUrl });
+      const work = await getWork(gameId);
+      if (work) {
+        await putWork({ ...work.game, ...patch });
+        setWorks(await listWorks());
       }
-      notify(res.message);
+      const save = await getPlaySave(gameId);
+      if (save?.snapshot) await putPlaySaveState({ ...save, snapshot: { ...save.snapshot, ...patch } });
+      if (work?.cloudId && work.editToken) {
+        const cfg = apiConfigRef.current;
+        const remote = await fetchGameFromCloud(work.cloudId, cfg);
+        await updateGameInCloud(work.cloudId, work.editToken, { ...(remote || work.game), ...patch }, cfg);
+      }
+    } catch {
+      // Local state already updated; persistence failures are non-blocking.
+    }
+  };
+
+  const startIdleLoop = async (game: GamePackage, force: boolean) => {
+    const cfg = apiConfigRef.current;
+    if (!canUsePixverse(cfg)) {
+      if (force) notify('动态循环需要「作者请客」代理，请在 API 设置中启用。');
+      return;
+    }
+    if (!force && !isIdleLoopCandidate(game)) return;
+    if (game.sourceKind === 'showcase' && !force) return;
+    if (!game.portraitUrl) {
+      if (force) notify('这部作品没有立绘，无法生成动态循环');
+      return;
+    }
+    setPixverseBusy(true);
+    setIdleLoopState({ gameId: game.id, phase: 'generating' });
+    try {
+      const url = await runIdleLoopJob(game, cfg, { force });
+      await persistIdleLoop(game.id, url);
+      setIdleLoopState({ gameId: game.id, phase: 'ready', videoUrl: url });
     } catch (err) {
-      notify(err instanceof Error ? err.message : '动态画面生成失败');
+      const quota = err instanceof PixverseQuotaError;
+      setIdleLoopState({
+        gameId: game.id,
+        phase: quota ? 'quota' : 'failed',
+        message: err instanceof Error ? err.message : 'PixVerse 动态循环生成失败',
+      });
     } finally {
       setPixverseBusy(false);
     }
   };
+
+  const handleTriggerPixverse = async () => {
+    if (!activeGame || pixverseBusy) return;
+    await startIdleLoop(activeGame, true);
+  };
+
+  // Resume / start the automatic idle loop when a user-created game is opened in play.
+  useEffect(() => {
+    if (view !== 'play' || !activeGame) return;
+    if (!isIdleLoopCandidate(activeGame)) return;
+    if (idleLoopState?.gameId === activeGame.id && idleLoopState.phase !== 'idle') return;
+    void startIdleLoop(activeGame, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, activeGame?.id, activeGame?.pixverseVideoUrl]);
 
   const downloadSaveFile = (game: GamePackage, save?: PlaySaveState | null) => {
     const { filename, content } = buildSaveFile(game, save);
@@ -523,9 +604,12 @@ export const App: React.FC = () => {
           isLiveApi={isLiveApi}
           onChangeShell={setShellMode}
           onChangeTheme={setHudTheme}
-          onGameCreated={(g) => {
+          onGameCreated={(g, cloud) => {
             setUserGames(upsertUserGame(g));
-            void putWork(g, { origin: 'created' }).then(setWorks);
+            void putWork(g, { origin: 'created', ...(cloud ? { cloudId: cloud.id, editToken: cloud.editToken } : {}) }).then(setWorks);
+            if (!cloud) return;
+            // Start the PixVerse idle loop right after creation, while the result card is shown.
+            void startIdleLoop({ ...g }, false);
           }}
           onOpenPlay={handlePlayGame}
           onOpenStudio={handleOpenStudio}
@@ -595,6 +679,7 @@ export const App: React.FC = () => {
           game={activeGame}
           busy={turnBusy}
           pixverseBusy={pixverseBusy}
+          idleLoopState={idleLoopState}
           recentDeltas={recentDeltas}
           deltaToasts={deltaToasts}
           onBack={() => setView(returnViewRef.current === 'play' || returnViewRef.current === 'studio' ? 'works' : returnViewRef.current)}

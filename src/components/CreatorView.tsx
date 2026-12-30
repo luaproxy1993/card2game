@@ -25,7 +25,7 @@ interface Props {
   isLiveApi: boolean;
   onChangeShell: (mode: GameShellMode) => void;
   onChangeTheme: (theme: HudThemeId) => void;
-  onGameCreated: (game: GamePackage) => void;
+  onGameCreated: (game: GamePackage, cloud?: { id: string; editToken: string }) => void;
   onOpenPlay: (game: GamePackage) => void;
   onOpenStudio: (game: GamePackage, cloud?: { id: string; editToken: string }) => void;
   onOpenLibrary: () => void;
@@ -95,6 +95,7 @@ export const CreatorView: React.FC<Props> = ({
   const [pasteText, setPasteText] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [metaWarning, setMetaWarning] = useState<string | null>(null);
   const [copyErr, setCopyErr] = useState<string | null>(null);
   const [steps, setSteps] = useState<BuildStep[] | null>(null);
   const [result, setResult] = useState<BuiltResult | null>(null);
@@ -178,6 +179,7 @@ export const CreatorView: React.FC<Props> = ({
     runningRef.current = true;
     setBusy(true);
     setErr(null);
+    setMetaWarning(null);
     setCopyErr(null);
     setResult(null);
     setSteps(INITIAL_STEPS.map((s, i) => ({ ...s, status: i === 0 ? 'active' : 'pending' })));
@@ -208,6 +210,9 @@ export const CreatorView: React.FC<Props> = ({
         if (parseTimer !== undefined) window.clearTimeout(parseTimer);
       }
       const { raw, summary } = loaded;
+      if (raw.metadataMissing) {
+        setMetaWarning('未在 PNG 中检测到角色卡元数据，仅作为立绘导入。开场不会套用任何默认剧情，可在下方补充设定后再玩。');
+      }
       await holdStep(0, step0At);
       setStep(0, 'done', summary);
 
@@ -261,6 +266,7 @@ export const CreatorView: React.FC<Props> = ({
           isShortLink = true;
           cloudId = cloud.id;
           cloudEditToken = cloud.editToken;
+          onGameCreated(game, { id: cloud.id, editToken: cloud.editToken });
         }
       } catch {
         // seamlessly fall back to instant local links
@@ -410,6 +416,12 @@ export const CreatorView: React.FC<Props> = ({
                     {err ? '失败' : result ? '已完成 · 100%' : `${Math.min(98, Math.round(percent))}%`}
                   </span>
                 </div>
+
+                {metaWarning && (
+                  <div className="progress-error" role="alert" style={{ borderColor: '#d9a441' }}>
+                    <div className="progress-error-message">{metaWarning}</div>
+                  </div>
+                )}
 
                 {err && (
                   <div className="progress-error" role="alert">
