@@ -788,6 +788,85 @@ export async function onRequest(context) {
   if (url.pathname === '/api/assets' && request.method !== 'OPTIONS') {
     return jsonResponse({ error: 'Use POST /api/assets to upload' }, 405);
   }
+  // --- Re-host PixVerse media URL into R2: POST /api/assets/import-url ---
+  if (url.pathname === '/api/assets/import-url' && request.method === 'POST') {
+    if (!env.ASSETS_R2) {
+      return jsonResponse({ error: 'ASSETS_R2 bucket not configured on worker' }, 503);
+    }
+    let payload;
+    try {
+      payload = await request.json();
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON body' }, 400);
+    }
+    const sourceUrlStr = String(payload.url || '').trim();
+    if (!sourceUrlStr) return jsonResponse({ error: 'url is required' }, 400);
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(sourceUrlStr);
+    } catch {
+      return jsonResponse({ error: 'Invalid url' }, 400);
+    }
+    const host = parsedUrl.hostname.toLowerCase();
+    const allowedHost =
+      parsedUrl.protocol === 'https:' &&
+      (host === 'pixverse.ai' ||
+        host.endsWith('.pixverse.ai') ||
+        host.endsWith('.pixversecdn.com') ||
+        host.endsWith('.aliyuncs.com'));
+    if (!allowedHost) {
+      return jsonResponse({ error: 'Only PixVerse media HTTPS URLs may be imported' }, 403);
+    }
+    let upstream;
+    try {
+      upstream = await fetch(sourceUrlStr, { method: 'GET' });
+    } catch {
+      return jsonResponse({ error: 'Failed to fetch upstream media' }, 502);
+    }
+    if (!upstream.ok) {
+      return jsonResponse({ error: `Upstream media returned HTTP ${upstream.status}` }, 502);
+    }
+    const buf = await upstream.arrayBuffer();
+    const bytes = buf.byteLength;
+    if (!bytes) return jsonResponse({ error: 'Empty upstream media' }, 502);
+    if (bytes > MAX_ASSET_BYTES) return jsonResponse({ error: 'Upstream media exceeds 25 MB limit' }, 413);
+
+    const upstreamType = (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    const hintedName = safeDecode(String(payload.filename || parsedUrl.pathname.split('/').pop() || ''));
+    let ext = extOfName(hintedName);
+    if (!ext && upstreamType) ext = ASSET_EXT_BY_MIME[upstreamType] || '';
+    if (!ext) ext = 'mp4';
+    if (!ASSET_MIME_BY_EXT[ext]) ext = 'mp4';
+    const contentType = ASSET_MIME_BY_EXT[ext];
+
+    const quota = await checkAssetQuota(request, env, bytes);
+    if (!quota.allowed) {
+      return jsonResponse({ error: '今日素材上传次数或总量已达上限，请明天再试。' }, 429);
+    }
+
+    const owner = safeAssetSegment(String(payload.gameId || '')) || 'pixverse';
+    const hash = (await sha256Hex(buf)).slice(0, 32);
+    const key = `assets/${owner}/${hash}.${ext}`;
+    const existing = await env.ASSETS_R2.head(key);
+    if (!existing) {
+      await env.ASSETS_R2.put(key, buf, {
+        httpMetadata: { contentType, cacheControl: 'public, max-age=31536000, immutable' },
+        customMetadata: { uploadedAt: String(Date.now()), importedFrom: host },
+      });
+    }
+    return jsonResponse(
+      {
+        ok: true,
+        key,
+        url: `${url.origin}/api/assets/${key}`,
+        bytes,
+        contentType,
+        deduplicated: Boolean(existing),
+      },
+      existing ? 200 : 201
+    );
+  }
+
   const assetMatch = url.pathname.match(/^\/api\/assets\/(.+)$/);
   if (assetMatch) {
     const key = safeDecode(assetMatch[1]).replace(/^\/+/, '');
@@ -908,85 +987,6 @@ export async function onRequest(context) {
     }
 
     return jsonResponse({ error: 'Method not allowed' }, 405);
-  }
-
-  // --- Re-host PixVerse media URL into R2: POST /api/assets/import-url ---
-  if (url.pathname === '/api/assets/import-url' && request.method === 'POST') {
-    if (!env.ASSETS_R2) {
-      return jsonResponse({ error: 'ASSETS_R2 bucket not configured on worker' }, 503);
-    }
-    let payload;
-    try {
-      payload = await request.json();
-    } catch {
-      return jsonResponse({ error: 'Invalid JSON body' }, 400);
-    }
-    const sourceUrlStr = String(payload.url || '').trim();
-    if (!sourceUrlStr) return jsonResponse({ error: 'url is required' }, 400);
-    let parsedUrl;
-    try {
-      parsedUrl = new URL(sourceUrlStr);
-    } catch {
-      return jsonResponse({ error: 'Invalid url' }, 400);
-    }
-    const host = parsedUrl.hostname.toLowerCase();
-    const allowedHost =
-      parsedUrl.protocol === 'https:' &&
-      (host === 'pixverse.ai' ||
-        host.endsWith('.pixverse.ai') ||
-        host.endsWith('.pixversecdn.com') ||
-        host.endsWith('.aliyuncs.com'));
-    if (!allowedHost) {
-      return jsonResponse({ error: 'Only PixVerse media HTTPS URLs may be imported' }, 403);
-    }
-    let upstream;
-    try {
-      upstream = await fetch(sourceUrlStr, { method: 'GET' });
-    } catch {
-      return jsonResponse({ error: 'Failed to fetch upstream media' }, 502);
-    }
-    if (!upstream.ok) {
-      return jsonResponse({ error: `Upstream media returned HTTP ${upstream.status}` }, 502);
-    }
-    const buf = await upstream.arrayBuffer();
-    const bytes = buf.byteLength;
-    if (!bytes) return jsonResponse({ error: 'Empty upstream media' }, 502);
-    if (bytes > MAX_ASSET_BYTES) return jsonResponse({ error: 'Upstream media exceeds 25 MB limit' }, 413);
-
-    const upstreamType = (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-    const hintedName = safeDecode(String(payload.filename || parsedUrl.pathname.split('/').pop() || ''));
-    let ext = extOfName(hintedName);
-    if (!ext && upstreamType) ext = ASSET_EXT_BY_MIME[upstreamType] || '';
-    if (!ext) ext = 'mp4';
-    if (!ASSET_MIME_BY_EXT[ext]) ext = 'mp4';
-    const contentType = ASSET_MIME_BY_EXT[ext];
-
-    const quota = await checkAssetQuota(request, env, bytes);
-    if (!quota.allowed) {
-      return jsonResponse({ error: '今日素材上传次数或总量已达上限，请明天再试。' }, 429);
-    }
-
-    const owner = safeAssetSegment(String(payload.gameId || '')) || 'pixverse';
-    const hash = (await sha256Hex(buf)).slice(0, 32);
-    const key = `assets/${owner}/${hash}.${ext}`;
-    const existing = await env.ASSETS_R2.head(key);
-    if (!existing) {
-      await env.ASSETS_R2.put(key, buf, {
-        httpMetadata: { contentType, cacheControl: 'public, max-age=31536000, immutable' },
-        customMetadata: { uploadedAt: String(Date.now()), importedFrom: host },
-      });
-    }
-    return jsonResponse(
-      {
-        ok: true,
-        key,
-        url: `${url.origin}/api/assets/${key}`,
-        bytes,
-        contentType,
-        deduplicated: Boolean(existing),
-      },
-      existing ? 200 : 201
-    );
   }
 
   // --- PixVerse Task Status Proxy: GET /api/pixverse/status/:videoId ---
