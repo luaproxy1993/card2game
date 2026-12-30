@@ -1,3 +1,4 @@
+import { sanitizeCardText } from './cardSanitizer';
 import { callChatCompletion, NATURAL_SPOKEN_CHINESE_RULE } from './compiler';
 import { inspectSponsorResponse, sponsorHeaders } from './usageLedger';
 import type { ApiConfig, ChoiceOption, GamePackage, InventoryItem, StatDeltaToast } from '../types';
@@ -264,9 +265,9 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
       game.cast.find((c) => c.id === game.activeCastId) ||
       game.cast[0];
 
-    const narration = String(parsed.narration || '');
-    const speaker = String(parsed.speaker || nextCast?.name || game.characterName);
-    const speech = String(parsed.speech || '继续说，我在听。');
+    const speaker = sanitizeCardText(String(parsed.speaker || nextCast?.name || game.characterName), game.characterName) || game.characterName;
+    const narration = sanitizeCardText(String(parsed.narration || ''), speaker);
+    const speech = sanitizeCardText(String(parsed.speech || '继续说，我在听。'), speaker) || '继续说，我在听。';
     const choices: ChoiceOption[] =
       Array.isArray(parsed.choices) && parsed.choices.length >= 2
         ? (parsed.choices as Array<Record<string, unknown>>).slice(0, 4).map((c, idx) => ({

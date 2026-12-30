@@ -1,3 +1,9 @@
+import {
+  buildThreeActsFromOpening,
+  inferFeaturedCharacter,
+  isBadCharacterName,
+  sanitizeCardText,
+} from './cardSanitizer';
 import { inspectSponsorResponse, sponsorHeaders } from './usageLedger';
 import type {
   ApiConfig,
@@ -80,7 +86,7 @@ function defaultLocationsForMode(
  * shortened, and no stock line is invented when the card has no first_mes.
  */
 function splitFirstMes(firstMes: string, charName: string): { narration: string; speech: string; paragraphs: string[] } {
-  const cleaned = firstMes.replace(/\{\{char\}\}/gi, charName).replace(/\{\{user\}\}/gi, '你').trim();
+  const cleaned = sanitizeCardText(firstMes, charName);
   if (!cleaned) {
     return { narration: '', speech: '', paragraphs: [`${charName}看向你。`] };
   }
@@ -178,7 +184,7 @@ export function compileCardLocally(
 
   return {
     id: `c2g-${Date.now().toString(36)}`,
-    title: `${charName} · ${modeLabel}`,
+    title: raw.name && raw.name.trim() && raw.name.trim() !== charName ? raw.name.trim() : `${charName} · ${modeLabel}`,
     subtitle: `${locations.length} 场景 · 1 角色`,
     sourceLabel: raw.sourceKind === 'png' ? 'ST PNG 卡' : raw.sourceKind === 'json' ? 'JSON 卡' : '文游指令',
     shellMode,
@@ -222,6 +228,12 @@ export function compileCardLocally(
       { id: 'init-3', label: `前往${locations[1]?.name || '下一场景'}` },
       { id: 'init-4', label: '先停一下' },
     ],
+    comicIntro: buildThreeActsFromOpening(
+      narration,
+      raw.name && raw.name.trim() ? raw.name.trim() : charName,
+      charName,
+      portraitUrl || backdropUrl
+    ),
     log: [
       {
         id: `open-${Date.now().toString(36)}`,
@@ -375,20 +387,30 @@ export async function compileCardToGame(
     };
   }
 
+  const featured = inferFeaturedCharacter(raw);
   const compilerPrompt = `你是 Card2Game 游戏编译器。请把下面导入的角色卡/文游设定编译成简体中文互动游戏 JSON。
 ${NATURAL_SPOKEN_CHINESE_RULE}
-只负责搭建界面结构（场景、数值、初始选项、目标、口吻），不要改写或缩写原卡的开场白与原卡指令。
+只负责搭建界面结构（场景、数值、初始选项、目标、口吻、三幕式开场漫画摘要），不要改写或缩写原卡的开场白与原卡指令。
+【关键约束】
+1. characterName 必须是立绘对应的主要互动角色（NPC / 女主或男主，例如 {{char 1}} 或 <Main_Character> 中的姓名）。绝对不能填玩家 {{user}}/<user> 的身份、头衔或占位词（如「刘家独子」「主角」「玩家」「你」）。
+2. title 优先保留原卡故事名（如果原卡 name 本身就是故事名，如「迟归人」，直接保留）。
+3. comicIntro 必须严格依据原卡 firstMes 的真实剧情，提炼 3 幕前期交代漫画（每幕 1 句 title + 40-90 字中文 caption），不能凭空编造原卡没有的剧情，且不得包含任何 XML/HTML/插件占位标签（如 <StatusPlaceHolderImpl/>）。
 只输出严格 JSON：
 {
   "title": "6-16字中文游戏名",
-  "characterName": "主角名",
-  "characterRole": "4-12字身份",
+  "characterName": "立绘对应的主要互动角色真实姓名（绝不能是玩家<user>）",
+  "characterRole": "4-12字角色身份",
   "worldSummary": "60-140字世界观",
   "speechStyle": "20-50字口吻指南",
   "objective": "15-36字当前目标",
   "locations": [{"id":"loc-1","name":"地点名","description":"一句描写","atmosphere":"氛围"}],
   "stats": [{"id":"stat-1","label":"2-4字数值名","value":30,"min":0,"max":100}],
-  "choices": [{"id":"c1","label":"短选项1"},{"id":"c2","label":"短选项2"},{"id":"c3","label":"短选项3"}]
+  "choices": [{"id":"c1","label":"短选项1"},{"id":"c2","label":"短选项2"},{"id":"c3","label":"短选项3"}],
+  "comicIntro": [
+    {"title":"第一幕标题","caption":"基于原卡开场前半段的40-90字剧情交代"},
+    {"title":"第二幕标题","caption":"基于原卡开场转折/相遇的40-90字剧情交代"},
+    {"title":"第三幕标题","caption":"基于原卡开场当前局面的40-90字剧情交代"}
+  ]
 }`;
 
   try {
@@ -400,6 +422,8 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
           role: 'user',
           content: JSON.stringify({
             name: raw.name,
+            suggestedCharacterName: featured.name,
+            forbiddenPlayerAliases: featured.userAliases,
             description: raw.description,
             personality: raw.personality,
             scenario: raw.scenario,
@@ -442,7 +466,11 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
           }))
         : localBase.choices;
 
-    const characterName = String(parsed.characterName || localBase.characterName);
+    const rawAiName = typeof parsed.characterName === 'string' ? parsed.characterName.trim() : '';
+    const characterName =
+      rawAiName && !isBadCharacterName(rawAiName, featured.userAliases)
+        ? rawAiName
+        : featured.name || localBase.characterName;
     // The original first_mes is always kept verbatim. DeepSeek may only write an
     // opening when the imported card / prompt has no first_mes at all.
     const hasOriginalOpening = Boolean(raw.firstMes && raw.firstMes.trim());
@@ -451,6 +479,26 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
     const useAiOpening = !hasOriginalOpening && Boolean(aiNarration || aiSpeech);
     const openingNarration = useAiOpening ? aiNarration : localBase.currentNarration;
     const openingSpeech = useAiOpening ? aiSpeech : localBase.currentSpeech;
+    const comicPanels =
+      Array.isArray(parsed.comicIntro) && parsed.comicIntro.length >= 2
+        ? (parsed.comicIntro as Array<Record<string, unknown>>).slice(0, 3).map((p, idx) => ({
+            act: idx + 1,
+            title: sanitizeCardText(String(p.title || `第 ${idx + 1} 幕`), characterName),
+            caption: sanitizeCardText(String(p.caption || ''), characterName),
+            image: localBase.portraitUrl || localBase.backdropUrl,
+            framing: (['wide', 'mid', 'close'] as const)[idx] || 'mid',
+          })).filter((p) => p.caption.length >= 6)
+        : [];
+    const comicIntro =
+      comicPanels.length >= 2
+        ? comicPanels
+        : buildThreeActsFromOpening(
+            openingNarration || localBase.currentNarration,
+            String(parsed.title || localBase.title),
+            characterName,
+            localBase.portraitUrl || localBase.backdropUrl
+          );
+
     const openingParagraphs = useAiOpening
       ? [aiNarration, aiSpeech ? `“${aiSpeech}”` : ''].filter(Boolean)
       : localBase.log[0]?.paragraphs || [openingNarration].filter(Boolean);
@@ -473,6 +521,7 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
       currentSpeaker: characterName,
       currentSpeech: openingSpeech,
       choices,
+      comicIntro,
       log: [
         {
           id: `open-${Date.now().toString(36)}`,

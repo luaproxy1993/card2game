@@ -300,12 +300,12 @@
 /* Layer 4b: Borderless Editorial Serif Dialogue Window (starts at 59% H) */
 .play-article {
   position: absolute;
-  inset: 59% 0 0;
+  inset: 54% 0 0;
   z-index: 8;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   padding: 0 22px var(--safe);
-  gap: 13px;
+  gap: 10px;
 }
 
 .play-byline {
@@ -338,13 +338,15 @@
 }
 
 .play-speech {
-  font: clamp(21px, 5.6vw, 25px) / 1.57 var(--serif);
+  font: clamp(16.5px, 4.3vw, 19.5px) / 1.66 var(--serif);
   color: #fff9ed;
   white-space: pre-wrap;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  padding: 6px 2px 16px;
+  scroll-padding-top: 6px;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.42);
 }
 
 .play-speech::-webkit-scrollbar {
@@ -871,4 +873,146 @@
   pointer-events: auto;
   -webkit-overflow-scrolling: touch;
   touch-action: pan-y;
+}
+
+/* 3-Act Opening Intro Comic (ported from hub-v0.9.1) */
+.play-comic-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(8, 9, 13, 0.92);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(16px + env(safe-area-inset-top, 0px)) 16px calc(18px + env(safe-area-inset-bottom, 0px));
+}
+
+.play-comic-card {
+  width: min(460px, 100%);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: rgba(16, 17, 23, 0.96);
+  border: 1px solid rgba(255, 218, 158, 0.28);
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.72);
+}
+
+.play-comic-media {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  max-height: 46dvh;
+  background: #0b0c10;
+  overflow: hidden;
+}
+
+.play-comic-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.6s ease, object-position 0.6s ease;
+}
+
+.play-comic-img.framing-wide {
+  object-position: 50% 28%;
+  transform: scale(1.0);
+}
+
+.play-comic-img.framing-mid {
+  object-position: 50% 18%;
+  transform: scale(1.12);
+}
+
+.play-comic-img.framing-close {
+  object-position: 50% 14%;
+  transform: scale(1.24);
+}
+
+.play-comic-act-pill {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(10, 11, 16, 0.76);
+  border: 1px solid rgba(255, 218, 158, 0.45);
+  color: #ffda9e;
+  font: 600 11px / 1 var(--sans);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.play-comic-dots {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 6px;
+}
+
+.play-comic-dot {
+  width: 24px;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.28);
+  transition: background 0.2s ease;
+}
+
+.play-comic-dot.on {
+  background: #ed8b2c;
+}
+
+.play-comic-copy {
+  padding: 18px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.play-comic-copy h3 {
+  margin: 0;
+  font: 700 18px / 1.3 var(--serif);
+  color: #ffda9e;
+}
+
+.play-comic-copy p {
+  margin: 0;
+  font: 14.5px / 1.72 var(--serif);
+  color: rgba(255, 249, 237, 0.92);
+  max-height: 22dvh;
+  overflow-y: auto;
+}
+
+.play-comic-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.play-comic-next {
+  flex: 1 1 auto;
+  min-height: 44px;
+  border-radius: 24px;
+  border: none;
+  background: #fff9ed;
+  color: #16171d;
+  font: 600 15px / 1 var(--sans);
+  cursor: pointer;
+}
+
+.play-comic-skip {
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 24px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(18, 19, 24, 0.45);
+  color: #ffffff;
+  font: 500 14px / 1 var(--sans);
+  cursor: pointer;
 }

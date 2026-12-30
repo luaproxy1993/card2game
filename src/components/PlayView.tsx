@@ -1,5 +1,7 @@
+import { buildThreeActsFromOpening, sanitizeCardText } from '../lib/cardSanitizer';
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookOpen,
   ChevronLeft,
   ChevronRight,
   Compass,
@@ -85,6 +87,16 @@ export const PlayView: React.FC<Props> = ({
   const [sbsReady, setSbsReady] = useState(false);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [visibleDeltas, setVisibleDeltas] = useState<StatDeltaToast[]>([]);
+  const [comicIdx, setComicIdx] = useState(0);
+  const [showComic, setShowComic] = useState<boolean>(() => {
+    if (game.turn > 0) return false;
+    if (!game.comicIntro || game.comicIntro.length === 0) return false;
+    try {
+      return localStorage.getItem(`c2g:comic-seen:${game.id}`) !== '1';
+    } catch {
+      return true;
+    }
+  });
 
   const sceneRef = useRef<HTMLDivElement | null>(null);
   const panHandleRef = useRef<HTMLButtonElement | null>(null);
@@ -163,12 +175,55 @@ export const PlayView: React.FC<Props> = ({
     return '';
   }, [latestBeat, game.currentSpeaker]);
 
-  const stageText = useMemo(() => {
-    if (latestBeat && latestBeat.paragraphs.length > 0) {
-      return latestBeat.paragraphs.join('\n\n');
+  const comicPanels = useMemo(() => {
+    if (game.comicIntro && game.comicIntro.length > 0) {
+      return game.comicIntro.map((p, idx) => ({
+        ...p,
+        image: p.image || bustUrl || bgUrl || '',
+        framing: p.framing || (['wide', 'mid', 'close'] as const)[idx] || 'mid',
+      }));
     }
-    return game.currentSpeech || game.currentNarration || '';
-  }, [latestBeat, game.currentSpeech, game.currentNarration]);
+    if (game.sourceKind !== 'showcase' && game.log[0]?.paragraphs?.length) {
+      return buildThreeActsFromOpening(
+        sanitizeCardText(game.log[0].paragraphs.join('\n\n'), game.characterName),
+        game.title,
+        game.characterName,
+        bustUrl || bgUrl
+      );
+    }
+    return [];
+  }, [game.comicIntro, game.sourceKind, game.log, game.title, game.characterName, bustUrl, bgUrl]);
+
+  useEffect(() => {
+    setComicIdx(0);
+    if (game.turn > 0 || comicPanels.length === 0) {
+      setShowComic(false);
+      return;
+    }
+    try {
+      setShowComic(localStorage.getItem(`c2g:comic-seen:${game.id}`) !== '1');
+    } catch {
+      setShowComic(true);
+    }
+  }, [game.id, game.turn, comicPanels.length]);
+
+  const dismissComic = () => {
+    setShowComic(false);
+    try {
+      localStorage.setItem(`c2g:comic-seen:${game.id}`, '1');
+    } catch {
+      // ignore
+    }
+    if (speechRef.current) speechRef.current.scrollTop = 0;
+  };
+
+  const stageText = useMemo(() => {
+    const rawText =
+      latestBeat && latestBeat.paragraphs.length > 0
+        ? latestBeat.paragraphs.join('\n\n')
+        : game.currentSpeech || game.currentNarration || '';
+    return sanitizeCardText(rawText, stageSpeaker || game.characterName);
+  }, [latestBeat, game.currentSpeech, game.currentNarration, stageSpeaker, game.characterName]);
 
   // Reset speech scroll to top when a new beat arrives
   useEffect(() => {
@@ -973,6 +1028,27 @@ export const PlayView: React.FC<Props> = ({
                       <ChevronRight size={18} className="play-row-arrow" />
                     </button>
 
+                    {comicPanels.length > 0 && (
+                      <button
+                        type="button"
+                        className="play-row"
+                        onClick={() => {
+                          setOverlay(null);
+                          setComicIdx(0);
+                          setShowComic(true);
+                        }}
+                      >
+                        <span className="play-row-icon">
+                          <BookOpen size={18} />
+                        </span>
+                        <span className="play-row-text">
+                          <span>重看三幕式开场漫画</span>
+                          <small>回顾开局前期交代的三幕剧情</small>
+                        </span>
+                        <ChevronRight size={18} className="play-row-arrow" />
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       className="play-row"
@@ -1127,6 +1203,61 @@ export const PlayView: React.FC<Props> = ({
           </div>
         )}
       </div>
-    </div>
+    
+        {/* 3-Act Opening Intro Comic (ported from hub-v0.9.1) */}
+        {showComic && comicPanels.length > 0 && (() => {
+          const panel = comicPanels[comicIdx] || comicPanels[0];
+          const isLast = comicIdx >= comicPanels.length - 1;
+          return (
+            <div className="play-comic-overlay" role="dialog" aria-modal="true" aria-label="三幕式开场漫画">
+              <div className="play-comic-card">
+                <div className="play-comic-media">
+                  {panel.image && (
+                    <img
+                      className={`play-comic-img framing-${panel.framing || 'mid'}`}
+                      src={panel.image}
+                      alt={panel.title}
+                    />
+                  )}
+                  <span className="play-comic-act-pill">
+                    ACT {comicIdx + 1} / {comicPanels.length}
+                  </span>
+                  <div className="play-comic-dots">
+                    {comicPanels.map((_, idx) => (
+                      <span
+                        key={idx}
+                        className={`play-comic-dot ${idx <= comicIdx ? 'on' : ''}`}
+                      />
+                    ))}
+                  </div>
+                </div>
+                <div className="play-comic-copy">
+                  <h3>{panel.title}</h3>
+                  <p>{panel.caption}</p>
+                  <div className="play-comic-actions">
+                    <button
+                      type="button"
+                      className="play-comic-next"
+                      onClick={() => {
+                        if (isLast) dismissComic();
+                        else setComicIdx((i) => i + 1);
+                      }}
+                    >
+                      {isLast ? '进入故事' : '下一幕'}
+                    </button>
+                    <button
+                      type="button"
+                      className="play-comic-skip"
+                      onClick={dismissComic}
+                    >
+                      跳过
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+</div>
   );
 };

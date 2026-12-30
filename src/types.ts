@@ -63,6 +63,14 @@ export interface ChoiceOption {
   intent?: string;
 }
 
+export interface ComicPanel {
+  act: number;
+  title: string;
+  caption: string;
+  image?: string;
+  framing?: 'wide' | 'mid' | 'close';
+}
+
 export interface LogEntry {
   id: string;
   role: 'narrator' | 'player';
@@ -103,6 +111,7 @@ export interface GamePackage {
   currentSpeech: string;
   choices: ChoiceOption[];
   log: LogEntry[];
+  comicIntro?: ComicPanel[];
   pixverseVideoUrl?: string;
   /** 'full' = opaque full-frame PixVerse i2v loop of the uploaded card image. */
   pixverseVideoKind?: 'full' | 'bust';

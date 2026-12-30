@@ -65,35 +65,33 @@ function clip(text: string | undefined, n: number): string {
 /** Personality-fitting subtle idle motion, locked camera, loop-friendly. */
 export function buildIdleLoopPrompt(game: GamePackage): string {
   const src = game.cardSource;
-  const persona = clip(src?.personality || game.speechStyle, 160);
-  const role = clip(game.characterRole, 40);
-  const world = clip(src?.scenario || game.worldSummary, 120);
-  const name = clip(game.characterName, 30) || 'the character';
-  const hint = `${persona} ${role} ${world}`.toLowerCase();
+  const persona = clip(src?.personality || game.speechStyle, 140);
+  const hint = persona.toLowerCase();
 
   let motion =
-    'one natural blink, a very slight change of expression, gentle breathing barely lifting the shoulders, a few strands of hair and the fabric swaying softly';
-  if (/冷|傲|高冷|冷漠|cold|aloof|stoic|严肃|stern/.test(hint)) {
-    motion = 'one slow blink, eyes narrowing slightly and then relaxing, a faint breath, hair barely stirring';
-  } else if (/活泼|开朗|元气|俏皮|cheerful|playful|lively| energetic/.test(hint)) {
-    motion = 'a bright blink, a tiny playful change of expression, a quick little smile that settles back, hair bouncing lightly';
+    'one natural blink, a very slight soft expression shift, gentle breathing barely lifting the shoulders, and a few strands of hair and fabric swaying softly';
+  if (/冷|傲|高冷|冷漠|清冷|疏离|cold|aloof|stoic|严肃|stern/.test(hint)) {
+    motion = 'one slow calm blink, eyes softening slightly and returning to neutral, a faint breath, and loose strands of hair barely stirring';
+  } else if (/活泼|开朗|元气|俏皮|cheerful|playful|lively|energetic/.test(hint)) {
+    motion = 'a bright blink, a tiny warm smile that settles gently back, and hair swaying lightly';
   } else if (/温柔|温和|gentle|kind|warm|治愈/.test(hint)) {
-    motion = 'a gentle blink, a soft warm smile forming slowly and easing back, hair swaying lightly as if in a faint breeze';
+    motion = 'a gentle blink, a soft faint smile forming slowly and easing back, and hair swaying lightly in a subtle breeze';
   } else if (/神秘|阴郁|暗|mysterious|dark|gothic/.test(hint)) {
-    motion = 'a slow deliberate blink, a faint light flicker across the face, hair and fabric stirring softly';
+    motion = 'a slow deliberate blink, soft ambient light shifting gently across the scene, and hair stirring softly';
   } else if (/怯|害羞|shy|nervous|胆小/.test(hint)) {
-    motion = 'a shy blink, eyes glancing down briefly and back up, sleeves shifting slightly, hair moving gently';
+    motion = 'a shy blink, eyes glancing slightly aside and back, and hair moving gently';
   }
 
+  // Strictly anchor to the source image identity so PixVerse NEVER hallucinates a
+  // different person, gender, outfit, or dark background from card/role metadata.
   const prompt =
-    `Seamless idle animation loop of ${name}${role ? `, ${role}` : ''}, starting and ending on this exact image. ` +
-    `Locked static tripod camera: zero camera movement, no zoom in or out, no pan, no tilt, no dolly, no push-in, no reframing. ` +
-    `${name} remains completely stationary in the exact same position, scale and framing as the source image: ` +
-    `does not walk forward, does not step closer, does not move toward the camera, does not turn away, does not change pose or leave the frame. ` +
-    `Only subtle seamless idle micro-motions: ${motion}, soft ambient light shimmer in the background. ` +
-    `${persona ? `Mood: ${persona}. ` : ''}` +
-    `Same art style and background as the source image, no scene change, no cuts. ` +
-    `The last frame must match the first frame exactly.`;
+    `Exact character and exact scene from the source image, starting and ending on this identical frame. ` +
+    `Preserve the exact face, gender, age, hairstyle, outfit, art style, lighting, colors, and background of the source image — ` +
+    `do NOT change the character's identity, gender, clothing, pose, or background. ` +
+    `Locked static tripod camera: zero camera movement, no zoom, no pan, no tilt, no dolly, no push-in, no reframing. ` +
+    `The character remains completely stationary in the exact same position and scale, never walking forward, never stepping closer, never turning away. ` +
+    `Only subtle seamless idle micro-motions: ${motion}, faint ambient light shimmer. ` +
+    `No scene change, no cuts, no morphing. The last frame must match the first frame pixel-for-pixel.`;
   return prompt.slice(0, 780);
 }
 
