@@ -26,7 +26,7 @@ interface Props {
   onChangeShell: (mode: GameShellMode) => void;
   onChangeTheme: (theme: HudThemeId) => void;
   onGameCreated: (game: GamePackage, cloud?: { id: string; editToken: string }) => void;
-  onOpenPlay: (game: GamePackage) => void;
+  onOpenPlay: (game: GamePackage, opts?: { fresh?: boolean }) => void;
   onOpenStudio: (game: GamePackage, cloud?: { id: string; editToken: string }) => void;
   onOpenLibrary: () => void;
   onOpenApi: () => void;
@@ -535,7 +535,7 @@ export const CreatorView: React.FC<Props> = ({
                         <button
                           type="button"
                           className="btn primary"
-                          onClick={() => onOpenPlay(result.game)}
+                          onClick={() => onOpenPlay(result.game, { fresh: true })}
                         >
                           立即游玩
                         </button>

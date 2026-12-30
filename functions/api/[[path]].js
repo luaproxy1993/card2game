@@ -445,6 +445,15 @@ async function uploadImageToPixverse(env, { imageBase64, imageUrl }) {
     return null;
   }
 
+  if (!bytes || bytes.byteLength < 1024) {
+    throw new Error('Source portrait image is empty or corrupted');
+  }
+  const isPng = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+  const isJpg = bytes[0] === 0xff && bytes[1] === 0xd8;
+  const isWebp = bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46;
+  if (!isPng && !isJpg && !isWebp) {
+    throw new Error('Source portrait is not a valid PNG/JPEG/WebP image');
+  }
   const form = new FormData();
   form.append('image', new Blob([bytes], { type: mime }), `frame.${ext}`);
   const up = await fetch('https://app-api.pixverse.ai/openapi/v2/image/upload', {

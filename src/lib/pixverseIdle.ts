@@ -7,6 +7,13 @@ export class PixverseQuotaError extends Error {
     this.name = 'PixverseQuotaError';
   }
 }
+
+export class BlankPortraitError extends Error {
+  constructor(message = '提取到的立绘为空白或纯黑帧，已阻止发送给 PixVerse') {
+    super(message);
+    this.name = 'BlankPortraitError';
+  }
+}
 import { resizeImageFileToDataUrl } from './pngCardParser';
 
 export interface IdleLoopState {
@@ -26,7 +33,7 @@ export function canUsePixverse(apiConfig: ApiConfig): boolean {
 }
 
 export function isKeyArtCandidate(game: GamePackage): boolean {
-  if (game.sourceKind === 'showcase') return false;
+  if (game.sourceKind === 'showcase' || game.sourceKind === 'png') return false;
   if (game.portraitUrl && game.portraitUrl.trim()) return false;
   return Boolean(game.visualPrompt || game.title);
 }
@@ -116,7 +123,7 @@ function assertNonBlankCanvas(ctx: CanvasRenderingContext2D, width: number, heig
   }
   const avgLuma = sumLuma / count;
   if (avgLuma < 4 || maxLuma - minLuma < 8) {
-    throw new Error('提取到的画面为空白或纯黑帧，已阻止继续处理');
+    throw new BlankPortraitError('提取到的画面为空白或纯黑帧，已阻止继续处理');
   }
 }
 
@@ -136,6 +143,9 @@ async function portraitToJpegBase64(src: string): Promise<string> {
     };
     img.src = src;
   });
+  if (typeof img.decode === 'function') {
+    await img.decode().catch(() => {});
+  }
   const naturalW = img.naturalWidth || img.width;
   const naturalH = img.naturalHeight || img.height;
   if (!naturalW || !naturalH) throw new Error('立绘尺寸无效');
@@ -432,6 +442,9 @@ export function runIdleLoopJob(
       const imageBase64 = await portraitToJpegBase64(game.portraitUrl);
       imagePayload = { image_base64: imageBase64 };
     } catch (err) {
+      if (err instanceof BlankPortraitError) {
+        throw err;
+      }
       if (isHttpPortrait) {
         imagePayload = { image_url: game.portraitUrl };
       } else {

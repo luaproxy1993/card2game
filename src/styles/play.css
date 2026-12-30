@@ -344,9 +344,11 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
-  padding: 6px 2px 16px;
-  scroll-padding-top: 6px;
+  padding: 12px 2px 18px;
+  scroll-padding-top: 14px;
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.42);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 14px, #000 calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 14px, #000 calc(100% - 14px), transparent 100%);
 }
 
 .play-speech::-webkit-scrollbar {

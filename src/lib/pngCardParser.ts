@@ -451,108 +451,218 @@ export function normalizeCardObject(
   };
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+  const native = Uint8Array.prototype as Uint8Array & { toBase64?: () => string };
+  if (typeof native.toBase64 === 'function') {
+    return (bytes as Uint8Array & { toBase64: () => string }).toBase64();
+  }
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('图片读取失败'));
+    };
+    reader.onerror = () => reject(new Error('图片读取失败'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
+ * Pure-binary PNG metadata stripper: removes tEXt / iTXt / zTXt chunks while
+ * keeping IHDR / PLTE / tRNS / IDAT / IEND intact. Zero <canvas> involvement,
+ * so it is 100% immune to Safari/WebKit GPU canvas black-frame bugs.
+ */
+export function stripPngTextChunks(buffer: ArrayBuffer): Uint8Array | null {
+  const bytes = new Uint8Array(buffer);
+  if (bytes.length < 24) return null;
+  for (let i = 0; i < PNG_SIGNATURE.length; i++) {
+    if (bytes[i] !== PNG_SIGNATURE[i]) return null;
+  }
+  const kept: Uint8Array[] = [bytes.subarray(0, 8)];
+  let total = 8;
+  let offset = 8;
+  let sawIend = false;
+  while (offset + 12 <= bytes.length) {
+    const length = readUint32BE(bytes, offset);
+    const chunkEnd = offset + 12 + length;
+    if (chunkEnd > bytes.length) return null;
+    const type = decodeLatin1(bytes.subarray(offset + 4, offset + 8));
+    if (type !== 'tEXt' && type !== 'iTXt' && type !== 'zTXt') {
+      const slice = bytes.subarray(offset, chunkEnd);
+      kept.push(slice);
+      total += slice.byteLength;
+    }
+    if (type === 'IEND') {
+      sawIend = true;
+      break;
+    }
+    offset = chunkEnd;
+  }
+  if (!sawIend || total < 32) return null;
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const part of kept) {
+    out.set(part, pos);
+    pos += part.byteLength;
+  }
+  return out;
+}
+
+function isCanvasBlank(ctx: CanvasRenderingContext2D, width: number, height: number): boolean {
+  const sampleW = Math.min(48, Math.max(1, width));
+  const sampleH = Math.min(48, Math.max(1, height));
+  const tmp = document.createElement('canvas');
+  tmp.width = sampleW;
+  tmp.height = sampleH;
+  const tctx = tmp.getContext('2d');
+  if (!tctx) return false;
+  tctx.drawImage(ctx.canvas, 0, 0, width, height, 0, 0, sampleW, sampleH);
+  const data = tctx.getImageData(0, 0, sampleW, sampleH).data;
+  let minLuma = 255;
+  let maxLuma = 0;
+  let sumLuma = 0;
+  let opaqueCount = 0;
+  const total = sampleW * sampleH;
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] > 8) opaqueCount++;
+    const luma = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+    if (luma < minLuma) minLuma = luma;
+    if (luma > maxLuma) maxLuma = luma;
+    sumLuma += luma;
+  }
+  if (opaqueCount === 0) return true;
+  const avgLuma = sumLuma / total;
+  return avgLuma < 4 || maxLuma - minLuma < 6;
+}
+
+function drawVerifiedCanvas(
+  source: HTMLImageElement | ImageBitmap,
+  naturalWidth: number,
+  naturalHeight: number,
+  maxDim: number,
+  quality: number
+): string | null {
+  if (!naturalWidth || !naturalHeight) return null;
+  let width = naturalWidth;
+  let height = naturalHeight;
+  if (width > maxDim || height > maxDim) {
+    const scale = maxDim / Math.max(width, height);
+    width = Math.max(1, Math.round(width * scale));
+    height = Math.max(1, Math.round(height * scale));
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.drawImage(source, 0, 0, width, height);
+  if (isCanvasBlank(ctx, width, height)) {
+    return null;
+  }
+  let dataUrl = canvas.toDataURL('image/webp', quality);
+  if (!dataUrl.startsWith('data:image/webp')) {
+    dataUrl = canvas.toDataURL('image/jpeg', quality);
+  }
+  return dataUrl.startsWith('data:image/') ? dataUrl : null;
+}
+
+async function decodeImageViaDataUrl(blob: Blob): Promise<HTMLImageElement> {
+  const rawUrl = await blobToDataUrl(blob);
+  const img = new Image();
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('图片解码超时')), 8000);
+    img.onload = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    img.onerror = () => {
+      clearTimeout(timer);
+      reject(new Error('图片读取失败'));
+    };
+    img.src = rawUrl;
+  });
+  if (typeof img.decode === 'function') {
+    await img.decode().catch(() => {});
+  }
+  return img;
+}
+
 export async function resizeImageFileToDataUrl(
   file: Blob,
   maxDim = 720,
-  quality = 0.84
+  quality = 0.84,
+  preReadBuffer?: ArrayBuffer
 ): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    let url: string | null = null;
-    let settled = false;
-    let bitmapStarted = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+  // Strip huge PNG metadata chunks first so Safari/WebKit never chokes on multi-MB tEXt blocks.
+  let sourceBlob: Blob = file;
+  let strippedPng: Uint8Array | null = null;
+  try {
+    const buf = preReadBuffer ?? (await file.arrayBuffer());
+    strippedPng = stripPngTextChunks(buf);
+    if (strippedPng) {
+      const safeBytes = new Uint8Array(strippedPng.byteLength);
+      safeBytes.set(strippedPng);
+      sourceBlob = new Blob([safeBytes], { type: 'image/png' });
+    }
+  } catch {
+    // keep original file blob
+  }
 
-    const cleanup = () => {
-      if (timer !== undefined) clearTimeout(timer);
-      img.onload = null;
-      img.onerror = null;
-      if (url) {
-        URL.revokeObjectURL(url);
-        url = null;
-      }
-    };
-    const fail = (err: unknown) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(err instanceof Error ? err : new Error('图片读取失败'));
-    };
-    const render = (source: HTMLImageElement | ImageBitmap, width: number, height: number) => {
-      if (settled) return;
-      try {
-        if (!width || !height) throw new Error('图片尺寸无效');
-        if (width > maxDim || height > maxDim) {
-          const scale = maxDim / Math.max(width, height);
-          width = Math.max(1, Math.round(width * scale));
-          height = Math.max(1, Math.round(height * scale));
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) throw new Error('无法创建 Canvas 缩放图片');
-        ctx.drawImage(source, 0, 0, width, height);
-        let dataUrl = canvas.toDataURL('image/webp', quality);
-        if (!dataUrl.startsWith('data:image/webp')) {
-          dataUrl = canvas.toDataURL('image/jpeg', quality);
-        }
-        settled = true;
-        cleanup();
-        resolve(dataUrl);
-      } catch (err) {
-        fail(err);
-      }
-    };
-    const renderImage = () => render(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
-    const bitmapFallback = () => {
-      if (settled || bitmapStarted) return;
-      bitmapStarted = true;
-      if (typeof createImageBitmap !== 'function') {
-        fail(new Error('图片读取失败'));
-        return;
-      }
-      try {
-        createImageBitmap(file).then(
-          (bitmap) => {
-            try {
-              render(bitmap, bitmap.width, bitmap.height);
-            } finally {
-              bitmap.close();
-            }
-          },
-          () => fail(new Error('图片读取失败'))
-        );
-      } catch {
-        fail(new Error('图片读取失败'));
-      }
-    };
-
-    timer = setTimeout(() => {
-      fail(new Error('立绘读取超时，请换一张图片或重新上传'));
-      img.removeAttribute('src');
-    }, 8000);
-
+  // Strategy 1: createImageBitmap (decodes off main thread before drawImage)
+  if (typeof createImageBitmap === 'function') {
     try {
-      url = URL.createObjectURL(file);
-      img.onload = renderImage;
-      img.onerror = bitmapFallback;
-      img.src = url;
-      if (typeof img.decode === 'function') {
-        img.decode().then(renderImage, () => {
-          if (settled) return;
-          if (img.complete && img.naturalWidth > 0) {
-            renderImage();
-          } else if (img.complete) {
-            bitmapFallback();
-          }
-          // Otherwise wait for onload/onerror; the timeout bounds both.
-        });
+      const bitmap = await withParserTimeout(
+        createImageBitmap(sourceBlob),
+        6000,
+        '立绘解码超时'
+      );
+      try {
+        const out = drawVerifiedCanvas(bitmap, bitmap.width, bitmap.height, maxDim, quality);
+        if (out) return out;
+      } finally {
+        bitmap.close();
       }
     } catch {
-      bitmapFallback();
+      // fall through to Strategy 2
     }
-  });
+  }
+
+  // Strategy 2: FileReader data URL + await img.decode() + verified non-blank canvas
+  try {
+    const img = await withParserTimeout(
+      decodeImageViaDataUrl(sourceBlob),
+      8000,
+      '立绘读取超时，请换一张图片或重新上传'
+    );
+    const out = drawVerifiedCanvas(
+      img,
+      img.naturalWidth || img.width,
+      img.naturalHeight || img.height,
+      maxDim,
+      quality
+    );
+    if (out) return out;
+  } catch {
+    // fall through to Strategy 3
+  }
+
+  // Strategy 3: Lossless direct binary fallback (ZERO <canvas> involved — 100% Safari-safe!)
+  if (strippedPng && strippedPng.byteLength <= 3.5 * 1024 * 1024) {
+    return 'data:image/png;base64,' + bytesToBase64(strippedPng);
+  }
+  if (sourceBlob.size <= 3.5 * 1024 * 1024) {
+    return await blobToDataUrl(sourceBlob);
+  }
+  throw new Error('立绘解码异常（画布为空白），请换一张图片或重新导出后上传');
 }
 
 function imageKind(bytes: Uint8Array): 'png' | 'jpeg' | 'webp' | null {
@@ -669,13 +779,11 @@ export async function parseUploadedCardFile(file: File): Promise<ImportedCardRaw
   }
 
   if (lower.endsWith('.png') || file.type === 'image/png') {
-    const [buffer, portrait] = await Promise.all([
-      withParserTimeout(file.arrayBuffer(), 10000, '读取 PNG 角色卡超时，请重新上传'),
-      resizeImageFileToDataUrl(file, 720, 0.85).then(
-        (value) => ({ value, error: null as unknown }),
-        (error: unknown) => ({ value: undefined, error: error ?? new Error('图片读取失败') })
-      ),
-    ]);
+    const buffer = await withParserTimeout(file.arrayBuffer(), 10000, '读取 PNG 角色卡超时，请重新上传');
+    const portrait = await resizeImageFileToDataUrl(file, 720, 0.85, buffer).then(
+      (value) => ({ value, error: null as unknown }),
+      (error: unknown) => ({ value: undefined, error: error ?? new Error('图片读取失败') })
+    );
     // Some downloaded images have a .png extension but are actually JPEG or WebP.
     const kind = imageKind(new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 12)));
     if (kind === 'jpeg' || kind === 'webp') {

@@ -88,8 +88,15 @@ export const App: React.FC = () => {
   const [saveSlots, setSaveSlots] = useState<SaveSlot[]>(() => loadSaveSlots());
 
   const [turnBusy, setTurnBusy] = useState(false);
-  const [pixverseBusy, setPixverseBusy] = useState(false);
-  const [idleLoopState, setIdleLoopState] = useState<IdleLoopState | null>(null);
+  const [idleLoopByGame, setIdleLoopByGame] = useState<Record<string, IdleLoopState>>({});
+  const runningLoopGamesRef = useRef<Set<string>>(new Set());
+  const idleLoopState = activeGame ? idleLoopByGame[activeGame.id] || null : null;
+  const pixverseBusy = Boolean(
+    idleLoopState && (idleLoopState.phase === 'art' || idleLoopState.phase === 'generating')
+  );
+  const setGameIdleLoopState = useCallback((gameId: string, state: IdleLoopState) => {
+    setIdleLoopByGame((prev) => ({ ...prev, [gameId]: state }));
+  }, []);
   const apiConfigRef = useRef(apiConfig);
   apiConfigRef.current = apiConfig;
   const [recentDeltas, setRecentDeltas] = useState<Record<string, number>>({});
@@ -216,6 +223,9 @@ export const App: React.FC = () => {
     if (cloudPlayId) {
       void fetchGameFromCloud(cloudPlayId, apiConfig).then((g) => {
         if (g) {
+          if (g.turn === 0) {
+            try { localStorage.removeItem(`c2g:comic-seen:${g.id}`); } catch { /* ignore */ }
+          }
           setActiveGame(structuredClone(g));
           setView('play');
           notify(`已从云端短链加载《${g.title}》`);
@@ -299,6 +309,9 @@ export const App: React.FC = () => {
     }
     if (view !== 'play' && view !== 'studio') returnViewRef.current = view;
     const opened = structuredClone(g);
+    if (opts?.fresh) {
+      try { localStorage.removeItem(`c2g:comic-seen:${opened.id}`); } catch { /* ignore */ }
+    }
     setActiveGame(opened);
     setView('play');
     if (!opened.pixverseVideoUrl && opened.sourceKind !== 'showcase') {
@@ -488,33 +501,34 @@ export const App: React.FC = () => {
     if (!force && !needsArt && !needsLoop) return;
     if (game.sourceKind === 'showcase' && !force) return;
 
-    setPixverseBusy(true);
+    if (runningLoopGamesRef.current.has(game.id)) return;
+    runningLoopGamesRef.current.add(game.id);
     let workingGame = game;
     try {
-      if (!workingGame.portraitUrl) {
-        setIdleLoopState({ gameId: game.id, phase: 'art' });
+      if (!workingGame.portraitUrl && workingGame.sourceKind !== 'png') {
+        setGameIdleLoopState(game.id, { gameId: game.id, phase: 'art' });
         const { imageUrl, visualPrompt } = await generateKeyArtFromVisualPrompt(workingGame, cfg, undefined, { force });
         workingGame = applyKeyArtToGame(workingGame, imageUrl, visualPrompt);
         await persistGameVisualUpdate(game.id, (g) => applyKeyArtToGame(g, imageUrl, visualPrompt));
       }
       if (!workingGame.portraitUrl) {
-        if (force) notify('这部作品没有立绘，无法生成动态循环');
+        if (force) notify('这部作品没有有效立绘，无法生成动态循环');
         return;
       }
-      setIdleLoopState({ gameId: game.id, phase: 'generating' });
+      setGameIdleLoopState(game.id, { gameId: game.id, phase: 'generating' });
       const url = await runIdleLoopJob(workingGame, cfg, { force });
       const patch = { pixverseVideoUrl: url, pixverseVideoKind: 'full' as const };
       await persistGameVisualUpdate(game.id, (g) => ({ ...g, ...patch }));
-      setIdleLoopState({ gameId: game.id, phase: 'ready', videoUrl: url });
+      setGameIdleLoopState(game.id, { gameId: game.id, phase: 'ready', videoUrl: url });
     } catch (err) {
       const quota = err instanceof PixverseQuotaError;
-      setIdleLoopState({
+      setGameIdleLoopState(game.id, {
         gameId: game.id,
         phase: quota ? 'quota' : 'failed',
         message: err instanceof Error ? err.message : 'PixVerse 主视觉或动态循环生成失败',
       });
     } finally {
-      setPixverseBusy(false);
+      runningLoopGamesRef.current.delete(game.id);
     }
   };
 
@@ -694,6 +708,7 @@ export const App: React.FC = () => {
 
       {view === 'play' && activeGame && (
         <PlayView
+          key={activeGame.id}
           game={activeGame}
           busy={turnBusy}
           pixverseBusy={pixverseBusy}

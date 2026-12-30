@@ -225,7 +225,7 @@ export function compileCardLocally(
   const openingParagraphs = openingParagraphsFull;
 
   return {
-    id: `c2g-${Date.now().toString(36)}`,
+    id: `c2g-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     title: raw.name && raw.name.trim() && raw.name.trim() !== charName ? raw.name.trim() : `${charName} · ${modeLabel}`,
     subtitle: `${locations.length} 场景 · 1 角色`,
     sourceLabel: raw.sourceKind === 'png' ? 'ST PNG 卡' : raw.sourceKind === 'json' ? 'JSON 卡' : '文游指令',
