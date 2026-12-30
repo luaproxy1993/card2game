@@ -70,7 +70,7 @@ async function checkAndIncrementQuota(request, env, bucket, limit) {
     const raw = await env.RATE_LIMIT_KV.get(key);
     const count = raw ? parseInt(raw, 10) || 0 : 0;
     if (count >= limit) return { allowed: false, count, limit };
-    await env.RATE_LIMIT_KV.put(key, String(count + 1), { expirationTtl: 86400 });
+    try { await env.RATE_LIMIT_KV.put(key, String(count + 1), { expirationTtl: 86400 }); } catch { /* KV cap */ }
     return { allowed: true, count: count + 1, limit };
   }
 
@@ -193,7 +193,7 @@ async function loadLedger(env, key) {
 async function saveLedger(env, key, ledger) {
   if (!env.GAMES_KV) return;
   ledger.updatedAt = Date.now();
-  await env.GAMES_KV.put(LEDGER_PREFIX + key, JSON.stringify(ledger));
+  try { await env.GAMES_KV.put(LEDGER_PREFIX + key, JSON.stringify(ledger)); } catch { /* KV daily write cap */ }
 }
 
 function publicLedger(ledger) {
@@ -245,7 +245,7 @@ async function addGlobalSpend(env, service, amount) {
   if (service === 'deepseek') cap.deepseekCny = roundMoney((Number(cap.deepseekCny) || 0) + amount);
   else cap.pixverseUsd = roundMoney((Number(cap.pixverseUsd) || 0) + amount);
   cap.updatedAt = Date.now();
-  await env.GAMES_KV.put(key, JSON.stringify(cap), { expirationTtl: 3 * 86400 });
+  try { await env.GAMES_KV.put(key, JSON.stringify(cap), { expirationTtl: 3 * 86400 }); } catch { /* KV daily write cap */ }
 }
 
 async function globalCapReached(env, service) {
@@ -340,10 +340,12 @@ async function recordAttribution(env, delta) {
   ]);
   applyAttrDelta(dayBucket, delta);
   applyAttrDelta(totalBucket, delta);
-  await Promise.all([
-    env.GAMES_KV.put(dayKey, JSON.stringify(dayBucket), { expirationTtl: 90 * 86400 }),
-    env.GAMES_KV.put(totalKey, JSON.stringify(totalBucket)),
-  ]);
+  try {
+    await Promise.all([
+      env.GAMES_KV.put(dayKey, JSON.stringify(dayBucket), { expirationTtl: 90 * 86400 }),
+      env.GAMES_KV.put(totalKey, JSON.stringify(totalBucket)),
+    ]);
+  } catch { /* KV daily write cap */ }
 }
 
 function globalCapResponse() {
@@ -932,7 +934,18 @@ export async function onRequest(context) {
       updatedAt: Date.now(),
       game: { ...game, id },
     };
-    await env.GAMES_KV.put(`game:${id}`, JSON.stringify(record));
+    const serialized = JSON.stringify(record);
+    let stored = false;
+    if (env.GAMES_KV) {
+      try { await env.GAMES_KV.put(`game:${id}`, serialized); stored = true; } catch { /* KV daily write cap */ }
+    }
+    if (env.ASSETS_R2) {
+      try {
+        await env.ASSETS_R2.put(`_games/${id}.json`, serialized, { httpMetadata: { contentType: 'application/json; charset=utf-8' } });
+        stored = true;
+      } catch { /* ignore */ }
+    }
+    if (!stored) return jsonResponse({ error: 'Unable to store game package' }, 503);
     return jsonResponse({ id, editToken }, 201);
   }
 
@@ -943,7 +956,11 @@ export async function onRequest(context) {
       return jsonResponse({ error: 'GAMES_KV namespace not bound on worker' }, 503);
     }
     const id = gameMatch[1];
-    const raw = await env.GAMES_KV.get(`game:${id}`);
+    let raw = env.GAMES_KV ? await env.GAMES_KV.get(`game:${id}`).catch(() => null) : null;
+    if (!raw && env.ASSETS_R2) {
+      const obj = await env.ASSETS_R2.get(`_games/${id}.json`).catch(() => null);
+      if (obj) raw = await obj.text();
+    }
     if (!raw) {
       return jsonResponse({ error: 'Game not found' }, 404);
     }
@@ -973,7 +990,13 @@ export async function onRequest(context) {
         updatedAt: Date.now(),
         game: { ...nextGame, id },
       };
-      await env.GAMES_KV.put(`game:${id}`, JSON.stringify(updated));
+      const serialized = JSON.stringify(updated);
+      if (env.GAMES_KV) {
+        try { await env.GAMES_KV.put(`game:${id}`, serialized); } catch { /* KV daily write cap */ }
+      }
+      if (env.ASSETS_R2) {
+        try { await env.ASSETS_R2.put(`_games/${id}.json`, serialized, { httpMetadata: { contentType: 'application/json; charset=utf-8' } }); } catch { /* ignore */ }
+      }
       return jsonResponse({ id, updatedAt: updated.updatedAt, ok: true }, 200);
     }
 
@@ -982,7 +1005,8 @@ export async function onRequest(context) {
       if (!token || token !== record.editToken) {
         return jsonResponse({ error: 'Invalid or missing X-Edit-Token' }, 403);
       }
-      await env.GAMES_KV.delete(`game:${id}`);
+      if (env.GAMES_KV) { try { await env.GAMES_KV.delete(`game:${id}`); } catch {} }
+      if (env.ASSETS_R2) { try { await env.ASSETS_R2.delete(`_games/${id}.json`); } catch {} }
       return jsonResponse({ id, deleted: true }, 200);
     }
 
