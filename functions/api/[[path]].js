@@ -572,7 +572,7 @@ async function checkAssetQuota(request, env, bytes) {
     return { allowed: false, ...cur };
   }
   const next = { count: cur.count + 1, bytes: cur.bytes + bytes };
-  await env.GAMES_KV.put(key, JSON.stringify(next), { expirationTtl: 172800 });
+  try { await env.GAMES_KV.put(key, JSON.stringify(next), { expirationTtl: 172800 }); } catch { /* KV daily write cap */ }
   return { allowed: true, ...next };
 }
 
@@ -654,7 +654,7 @@ async function handleAssetUpload(request, env, url) {
     });
   }
   if (env.GAMES_KV) {
-    await env.GAMES_KV.put(metaKey, JSON.stringify({ deleteToken, bytes, contentType, createdAt: Date.now() }));
+    try { await env.GAMES_KV.put(metaKey, JSON.stringify({ deleteToken, bytes, contentType, createdAt: Date.now() })); } catch { /* KV daily write cap */ }
   }
   return jsonResponse(
     {
