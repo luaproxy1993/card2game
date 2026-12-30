@@ -191,6 +191,7 @@ export function isBadCharacterName(candidate: string, userAliases: string[] = []
   if (!cleaned || cleaned.length < 1) return true;
   if (PLACEHOLDER_NAMES.has(cleaned) || PLACEHOLDER_NAMES.has(cleaned.toLowerCase())) return true;
   if (/^(?:<.*>|\{\{.*\}\}|placeholder|unknown|unnamed|npc|角色\d*)$/i.test(cleaned)) return true;
+  if (/(?:GM|候选|自填|随机|自定义|自由分配|可多选|请输入|填写|由玩家|男\s*[/／]\s*女)/i.test(cleaned)) return true;
   if (/^(?:商业家族)?[\u4e00-\u9fff]{1,3}家(?:的)?(?:独子|少爷|长子|继承人)$/.test(cleaned)) {
     // Only reject if userAliases mentions it OR it is a generic family-heir title rather than a proper name
     if (userAliases.length === 0 || userAliases.some((a) => cleaned.includes(a) || a.includes(cleaned))) {

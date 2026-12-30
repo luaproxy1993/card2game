@@ -419,7 +419,7 @@ export const PlayView: React.FC<Props> = ({
 
   return (
     <div className="play-outer" style={themeVars as React.CSSProperties}>
-      <div className="play-scene" ref={sceneRef}>
+      <div className={`play-scene${!bgUrl ? ' is-text-stage' : ''}`} ref={sceneRef}>
         {/* Layer 1: Full-screen 100dvh scene backdrop + scene loop video */}
         {bgUrl && (
           <img
@@ -1212,19 +1212,37 @@ export const PlayView: React.FC<Props> = ({
             <div className="play-comic-overlay" role="dialog" aria-modal="true" aria-label="三幕式开场漫画">
               <div className="play-comic-card">
                 <div className="play-comic-media">
-                  {(panel.image || bustUrl || game.portraitUrl || game.coverUrl || bgUrl) && (
-                    <img
-                      className={`play-comic-img framing-${panel.framing || 'mid'}`}
-                      src={panel.image || bustUrl || game.portraitUrl || game.coverUrl || bgUrl}
-                      alt={panel.title}
-                      onError={(e) => {
-                        const fallback = bustUrl || game.portraitUrl || game.coverUrl || bgUrl;
-                        if (fallback && e.currentTarget.src !== fallback) {
-                          e.currentTarget.src = fallback;
-                        }
-                      }}
-                    />
-                  )}
+                  {(() => {
+                    const comicImgSrc = panel.image || bustUrl || game.portraitUrl || game.coverUrl || bgUrl;
+                    if (comicImgSrc) {
+                      return (
+                        <img
+                          className={`play-comic-img framing-${panel.framing || 'mid'}`}
+                          src={comicImgSrc}
+                          alt={panel.title}
+                          onError={(e) => {
+                            const fallback = bustUrl || game.portraitUrl || game.coverUrl || bgUrl;
+                            if (fallback && e.currentTarget.src !== fallback) {
+                              e.currentTarget.src = fallback;
+                            }
+                          }}
+                        />
+                      );
+                    }
+                    return (
+                      <div className={`play-comic-poster framing-${panel.framing || 'mid'}`} aria-hidden="true">
+                        <div className="play-comic-poster-frame">
+                          <span className="play-comic-poster-num">0{comicIdx + 1}</span>
+                          <div className="play-comic-poster-kicker">
+                            {currentLoc?.name || game.sourceLabel || '互动剧场'}
+                          </div>
+                          <div className="play-comic-poster-title">{game.title}</div>
+                          <div className="play-comic-poster-rule" />
+                          <div className="play-comic-poster-sub">{panel.title}</div>
+                        </div>
+                      </div>
+                    );
+                  })()}
                   <span className="play-comic-act-pill">
                     ACT {comicIdx + 1} / {comicPanels.length}
                   </span>

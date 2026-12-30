@@ -1018,3 +1018,95 @@
   font: 500 14px / 1 var(--sans);
   cursor: pointer;
 }
+
+/* Text-only prompt stage backdrop (when no portrait/scene image is attached) */
+.play-scene.is-text-stage {
+  background:
+    radial-gradient(120% 70% at 50% 14%, rgba(237, 139, 44, 0.20) 0%, rgba(182, 108, 42, 0.08) 38%, rgba(18, 19, 25, 0) 72%),
+    radial-gradient(90% 55% at 15% 85%, rgba(92, 120, 158, 0.14) 0%, rgba(18, 19, 25, 0) 68%),
+    linear-gradient(180deg, #1b1c22 0%, #14151a 48%, #0e0f13 100%);
+}
+
+/* Themed atmospheric poster for 3-act opening comic when no image is attached */
+.play-comic-poster {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 22px 34px;
+  box-sizing: border-box;
+  background:
+    radial-gradient(95% 80% at 50% 18%, rgba(237, 139, 44, 0.26) 0%, rgba(140, 82, 34, 0.08) 48%, rgba(16, 17, 23, 0) 78%),
+    linear-gradient(160deg, #1d1f27 0%, #13151c 56%, #0f1015 100%);
+  transition: background 0.5s ease;
+}
+
+.play-comic-poster.framing-mid {
+  background:
+    radial-gradient(95% 80% at 24% 30%, rgba(237, 139, 44, 0.28) 0%, rgba(96, 118, 156, 0.12) 52%, rgba(16, 17, 23, 0) 80%),
+    linear-gradient(155deg, #1a1e28 0%, #13151c 58%, #0e1015 100%);
+}
+
+.play-comic-poster.framing-close {
+  background:
+    radial-gradient(90% 85% at 74% 28%, rgba(242, 166, 78, 0.30) 0%, rgba(168, 76, 46, 0.12) 50%, rgba(16, 17, 23, 0) 80%),
+    linear-gradient(165deg, #211c1e 0%, #15141a 56%, #0f0f14 100%);
+}
+
+.play-comic-poster-frame {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border: 1px solid rgba(255, 218, 158, 0.24);
+  border-radius: 12px;
+  padding: 20px 18px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  background: linear-gradient(180deg, rgba(255, 249, 237, 0.03) 0%, rgba(0, 0, 0, 0.16) 100%);
+  overflow: hidden;
+}
+
+.play-comic-poster-num {
+  position: absolute;
+  right: 14px;
+  bottom: -6px;
+  font: 700 84px / 1 var(--serif);
+  color: rgba(255, 218, 158, 0.08);
+  letter-spacing: -0.04em;
+  pointer-events: none;
+  user-select: none;
+}
+
+.play-comic-poster-kicker {
+  font: 600 11px / 1.2 var(--sans);
+  letter-spacing: 0.22em;
+  color: rgba(255, 218, 158, 0.78);
+  text-transform: uppercase;
+}
+
+.play-comic-poster-title {
+  font: 700 24px / 1.25 var(--serif);
+  color: #fff6e5;
+  letter-spacing: 0.06em;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.45);
+}
+
+.play-comic-poster-rule {
+  width: 44px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, #ed8b2c, transparent);
+  margin: 2px 0;
+}
+
+.play-comic-poster-sub {
+  font: 500 13.5px / 1.45 var(--serif);
+  color: rgba(255, 242, 220, 0.78);
+  max-width: 90%;
+}

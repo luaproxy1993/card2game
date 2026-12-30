@@ -125,23 +125,62 @@ export function buildOriginalSystemPrompt(raw: ImportedCardRaw, charName: string
   return parts.join('\n\n');
 }
 
+function extractOpeningFromPromptText(text: string): string {
+  const lines = text.split(/\r?\n/);
+  const openingHeaderRe =
+    /^(?:#{1,3}\s*)?(?:[〇0零一二三四五六七八九十]+[、.．\s]+)?(?:【)?(?:沉浸式导入|必读开场|开场白|开场剧情|游戏开场|导入剧情|序幕|开场导入)(?:】)?(?:[（(][^）)]*[）)])?\s*[:：]?\s*$/;
+  const nextSectionRe =
+    /^(?:#{1,3}\s+|[一二三四五六七八九十]+[、.．]\s*\S|【[^】]{2,16}】\s*$|---+$|===+$)/;
+
+  let startIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (openingHeaderRe.test(lines[i].trim())) {
+      startIdx = i + 1;
+      break;
+    }
+  }
+  if (startIdx < 0) return '';
+
+  const collected: string[] = [];
+  for (let i = startIdx; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (collected.length > 0 && nextSectionRe.test(trimmed)) {
+      break;
+    }
+    collected.push(lines[i]);
+  }
+  const block = collected.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return block.length >= 20 ? block : '';
+}
+
 export function extractRawFromPromptText(promptText: string): ImportedCardRaw {
   const text = promptText.trim();
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  let name = '未命名主角';
-  const nameMatch = text.match(/(?:角色名?|主角|NPC|名字|姓名)[：:\s]+([^\n，,。；;]{1,18})/);
-  if (nameMatch) {
-    name = nameMatch[1].trim();
-  } else if (lines[0] && lines[0].length <= 18) {
-    name = lines[0].replace(/^[#【\[]+|[】\]]+$/g, '').trim() || name;
+  const firstLineTitle =
+    lines[0] && lines[0].length <= 28
+      ? lines[0].replace(/^[#【\[《「]+|[】\]》」]+$/g, '').trim()
+      : '';
+
+  let name = firstLineTitle || '未命名文游';
+  const isSimulatorTitle = /(?:模拟器|物语|人生|养成|生存|逃生|攻略|档案|日志|录|传|纪)$/.test(
+    firstLineTitle
+  );
+  if (!isSimulatorTitle) {
+    const nameMatch = text.match(/(?:角色名?|主角|NPC|名字|姓名)[：:\s]+([^\n，,。；;]{1,18})/);
+    const cand = nameMatch ? nameMatch[1].trim() : '';
+    if (cand && !isBadCharacterName(cand) && !/[\/／|｜]/.test(cand)) {
+      name = cand;
+    }
   }
+
+  const firstMes = extractOpeningFromPromptText(text);
 
   return {
     name,
     description: text,
     personality: '鲜明、有主见、自然口语表达',
     scenario: '',
-    firstMes: '',
+    firstMes,
     mesExample: '',
     loreEntries: [],
     tags: ['文游指令'],
@@ -165,7 +204,10 @@ export function compileCardLocally(
   }
 
   const charName = raw.name.trim() || '神秘角色';
-  const backdropUrl = assetPath(THEME_FALLBACK_BG[hudTheme] || THEME_FALLBACK_BG.obsidian_gold);
+  const isTextOnlyPrompt = raw.sourceKind === 'prompt' && !raw.portraitDataUrl;
+  const backdropUrl = isTextOnlyPrompt
+    ? ''
+    : assetPath(THEME_FALLBACK_BG[hudTheme] || THEME_FALLBACK_BG.obsidian_gold);
   const portraitUrl = raw.portraitDataUrl || '';
   const coverUrl = portraitUrl || backdropUrl;
   const { narration, speech, paragraphs: openingParagraphsFull } = splitFirstMes(raw.firstMes, charName);
@@ -406,7 +448,7 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
   "locations": [{"id":"loc-1","name":"地点名","description":"一句描写","atmosphere":"氛围"}],
   "stats": [{"id":"stat-1","label":"2-4字数值名","value":30,"min":0,"max":100}],
   "choices": [{"id":"c1","label":"短选项1"},{"id":"c2","label":"短选项2"},{"id":"c3","label":"短选项3"}],
-  "comicIntro": [
+${!raw.firstMes.trim() ? '  "openingNarration": "120-260字忠实于原设定的开场白（原设定无显式开场白时必填）",\n' : ''}  "comicIntro": [
     {"title":"第一幕标题","caption":"基于原卡开场前半段的40-90字剧情交代"},
     {"title":"第二幕标题","caption":"基于原卡开场转折/相遇的40-90字剧情交代"},
     {"title":"第三幕标题","caption":"基于原卡开场当前局面的40-90字剧情交代"}
