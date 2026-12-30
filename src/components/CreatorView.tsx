@@ -10,18 +10,15 @@ import { buildStandaloneHtml } from '../lib/htmlExporter';
 import { ensurePortraitHostedOnR2, publishGameToCloud } from '../lib/cloudSync';
 import {
   applyComicPanelImageToGame,
-  applyKeyArtToGame,
-  applySceneBackdropToGame,
   canUsePixverse,
-  fuseCharacterIntoScene,
   generateComicPanelImage,
-  generateKeyArtFromVisualPrompt,
-  generateSceneBackdrop,
+  fuseCharacterIntoAllLocations,
+  generateAllLocationBackdrops,
+  generateAllLocationLoops,
+  findIncompleteLocations,
+  LocationAssetError,
   isComicSceneCandidate,
-  isKeyArtCandidate,
-  isSceneBackdropCandidate,
   PixverseQuotaError,
-  runIdleLoopJob,
 } from '../lib/pixverseIdle';
 import { FEATURED_THEMES, HUD_THEMES } from '../lib/themes';
 import type {
@@ -67,8 +64,8 @@ interface BuiltResult {
 const INITIAL_STEPS: BuildStep[] = [
   { code: '01', label: '解析角色卡 / 设定', detail: '读取角色名、立绘与设定文本', status: 'pending' },
   { code: '02', label: 'AI 编译剧情与三幕分镜', detail: '生成场景、数值、开场白与分幕脚本', status: 'pending' },
-  { code: '03', label: '绘制三幕开场漫画与开场场景', detail: '并发绘制三幕剧情分镜与开场底图', status: 'pending' },
-  { code: '04', label: '主角融入场景与固定机位动效', detail: '合成开场舞台并生成无缝动态循环', status: 'pending' },
+  { code: '03', label: '绘制三幕开场漫画与全部场景画面', detail: '并发绘制三幕剧情分镜与每个地点的专属场景图', status: 'pending' },
+  { code: '04', label: '每个场景的固定机位动态循环', detail: '为每个地点分别生成无缝动态循环', status: 'pending' },
   { code: '05', label: '打包托管素材并生成游玩短链', detail: '固化全部 R2 素材，就绪后开放 100% 即刻游玩', status: 'pending' },
 ];
 
@@ -128,6 +125,9 @@ export const CreatorView: React.FC<Props> = ({
   const percentRef = useRef(0);
   const timerRef = useRef<number | null>(null);
   const runningRef = useRef(false);
+  const lastLoaderRef = useRef<{ loader: () => Promise<{ raw: ImportedCardRaw; summary: string }>; fileName?: string } | null>(null);
+  const resumeGameRef = useRef<GamePackage | null>(null);
+  const [retryKind, setRetryKind] = useState<'resume' | 'restart' | null>(null);
 
   const stopPercentTimer = () => {
     if (timerRef.current != null) {
@@ -195,9 +195,14 @@ export const CreatorView: React.FC<Props> = ({
 
   const runPipeline = async (
     loader: () => Promise<{ raw: ImportedCardRaw; summary: string }>,
-    opts: { fileName?: string } = {}
+    opts: { fileName?: string; resume?: boolean } = {}
   ) => {
     if (runningRef.current) return;
+    if (!opts.resume) {
+      lastLoaderRef.current = { loader, fileName: opts.fileName };
+      resumeGameRef.current = null;
+    }
+    setRetryKind(null);
     runningRef.current = true;
     setBusy(true);
     setErr(null);
@@ -216,8 +221,13 @@ export const CreatorView: React.FC<Props> = ({
       const step0At = performance.now();
       // Paint the initial progress before starting to read and decode the card.
       await sleep(0);
+      const resumeGame = opts.resume ? resumeGameRef.current : null;
       let parseTimer: number | undefined;
-      let loaded: { raw: ImportedCardRaw; summary: string };
+      let loaded: { raw: ImportedCardRaw; summary: string } = {
+        raw: null as unknown as ImportedCardRaw,
+        summary: '',
+      };
+      if (!resumeGame) {
       try {
         loaded = await Promise.race([
           loader(),
@@ -231,8 +241,9 @@ export const CreatorView: React.FC<Props> = ({
       } finally {
         if (parseTimer !== undefined) window.clearTimeout(parseTimer);
       }
+      }
       const { raw, summary } = loaded;
-      if (raw.metadataMissing) {
+      if (!resumeGame && raw.metadataMissing) {
         // Stop at step 0: never compile (no DeepSeek, no PixVerse) from a filename like mmexport…
         stopPercentTimer();
         setSteps(null);
@@ -251,10 +262,14 @@ export const CreatorView: React.FC<Props> = ({
         setPasteOpen(true);
         return;
       }
-      setPendingPortrait(null);
-      setPortraitNotice(null);
-      await holdStep(0, step0At);
-      setStep(0, 'done', summary);
+      if (!resumeGame) {
+        setPendingPortrait(null);
+        setPortraitNotice(null);
+        await holdStep(0, step0At);
+        setStep(0, 'done', summary);
+      } else {
+        setStep(0, 'done', '已保留上次解析结果');
+      }
 
       const bumpPercent = (val: number) => {
         if (val > percentRef.current) {
@@ -273,8 +288,15 @@ export const CreatorView: React.FC<Props> = ({
         apiConfig.mode === 'offline' ? '本地骨架编译器构建中…' : '正在调用 DeepSeek 编译玩法骨架与三幕分镜…'
       );
       const step1At = performance.now();
-      const { game: compiledGame, usedAi } = await compileCardToGame(raw, shellMode, hudTheme, apiConfig);
-      let workingGame = compiledGame;
+      let workingGame: GamePackage;
+      let usedAi = true;
+      if (resumeGame) {
+        workingGame = resumeGame;
+        setStep(1, 'done', `沿用已编译剧情 · ${workingGame.locations.length} 场景 · 继续补齐缺失的场景素材`);
+      } else {
+      const compiled = await compileCardToGame(raw, shellMode, hudTheme, apiConfig);
+      workingGame = compiled.game;
+      usedAi = compiled.usedAi;
       if (workingGame.portraitUrl && workingGame.portraitUrl.startsWith('data:image/') && apiConfig.sponsorProxyUrl.trim()) {
         setStep(1, 'active', '剧情编译完成，正在将原卡立绘托管至 R2…');
         try {
@@ -289,196 +311,135 @@ export const CreatorView: React.FC<Props> = ({
         'done',
         `${usedAi ? 'AI 完整编译' : '本地编译'} · ${workingGame.locations.length} 场景 · ${workingGame.stats.length} 数值 · ${workingGame.comicIntro?.length || 0} 幕分镜`
       );
+      }
       bumpPercent(STEP_RANGE[2].from);
 
       const pixverseEnabled = canUsePixverse(apiConfig);
-      let quotaHit = false;
 
-      // Step 3 (28% -> 62%): Concurrently generate 3-act comic scene art + opening scene backdrop / key-art
+      // Step 3 (28% -> 62%): 3-act comic scene art + a dedicated 9:16 image for EVERY declared location
       stageRef.current = 2;
       setActiveStep(2);
-      if (pixverseEnabled) {
+      const locationCount = workingGame.locations?.length || 0;
+      if (pixverseEnabled && workingGame.sourceKind !== 'showcase') {
         const pendingComicIndices = isComicSceneCandidate(workingGame)
           ? (workingGame.comicIntro || [])
               .map((p, idx) => (!p.imageGenerated && (p.visualPrompt || p.caption || '').trim() ? idx : -1))
               .filter((idx) => idx >= 0)
           : [];
-        const wantsBackdrop = isSceneBackdropCandidate(workingGame);
-        const wantsKeyArt = !wantsBackdrop && isKeyArtCandidate(workingGame);
-        const totalStep3Tasks = pendingComicIndices.length + (wantsBackdrop || wantsKeyArt ? 1 : 0);
+        let comicDone = 0;
+        let comicFailed = 0;
+        let locDone = workingGame.locations.filter((l) => l.backdropGenerated && l.backdropUrl).length;
+        const formatStep3Status = () => {
+          const parts: string[] = [];
+          if (pendingComicIndices.length > 0) {
+            parts.push(`三幕漫画 ${comicDone}/${pendingComicIndices.length}${comicFailed > 0 ? `（${comicFailed} 幕未完成）` : ''}`);
+          }
+          parts.push(`${locDone}/${locationCount} 场景画面`);
+          return parts.join(' · ');
+        };
+        setStep(2, 'active', formatStep3Status());
 
-        if (totalStep3Tasks > 0) {
-          let comicDone = 0;
-          let comicFailed = 0;
-          let sceneDone = false;
-          let sceneFailed = false;
-          let completedCount = 0;
-
-          const formatStep3Status = () => {
-            const parts: string[] = [];
-            if (pendingComicIndices.length > 0) {
-              parts.push(`三幕漫画 ${comicDone}/${pendingComicIndices.length}${comicFailed > 0 ? `（${comicFailed} 幕沿用默认）` : ''}`);
-            }
-            if (wantsBackdrop) {
-              const locName = workingGame.locations[0]?.name || '开场场景';
-              parts.push(sceneDone ? `「${locName}」底图已就绪` : sceneFailed ? '开场场景沿用默认' : `正在绘制「${locName}」底图…`);
-            } else if (wantsKeyArt) {
-              parts.push(sceneDone ? '主视觉已就绪' : sceneFailed ? '主视觉沿用默认' : '正在绘制主视觉…');
-            }
-            return parts.join(' · ') || '正在并发绘制开场画面…';
-          };
-
-          setStep(2, 'active', formatStep3Status());
-
-          const advanceStep3 = () => {
-            completedCount += 1;
-            const frac = completedCount / Math.max(1, totalStep3Tasks);
-            bumpPercent(STEP_RANGE[2].from + frac * (STEP_RANGE[2].to - STEP_RANGE[2].from - 1));
-            setStep(2, 'active', formatStep3Status());
-          };
-
-          const comicTasks = pendingComicIndices.map((actIdx) =>
+        // Comic results are collected and merged AFTER location art finishes, so a late comic
+        // callback can never overwrite freshly generated per-location backdrops.
+        const comicResults: Array<{ idx: number; imageUrl: string; visualPrompt: string }> = [];
+        const comicPromise = Promise.allSettled(
+          pendingComicIndices.map((actIdx) =>
             generateComicPanelImage(workingGame, actIdx, apiConfig)
               .then(({ imageUrl, visualPrompt }) => {
-                workingGame = applyComicPanelImageToGame(workingGame, actIdx, imageUrl, visualPrompt);
+                comicResults.push({ idx: actIdx, imageUrl, visualPrompt });
                 comicDone += 1;
-                advanceStep3();
+                setStep(2, 'active', formatStep3Status());
               })
-              .catch((err) => {
-                if (err instanceof PixverseQuotaError) quotaHit = true;
+              .catch(() => {
                 comicFailed += 1;
-                advanceStep3();
+                setStep(2, 'active', formatStep3Status());
               })
-          );
+          )
+        );
 
-          const sceneTasks: Promise<void>[] = [];
-          if (wantsBackdrop) {
-            sceneTasks.push(
-              generateSceneBackdrop(workingGame, 0, apiConfig)
-                .then(({ imageUrl, backdropPrompt }) => {
-                  workingGame = applySceneBackdropToGame(workingGame, 0, imageUrl, backdropPrompt);
-                  sceneDone = true;
-                  advanceStep3();
-                })
-                .catch((err) => {
-                  if (err instanceof PixverseQuotaError) quotaHit = true;
-                  sceneFailed = true;
-                  advanceStep3();
-                })
-            );
-          } else if (wantsKeyArt) {
-            sceneTasks.push(
-              generateKeyArtFromVisualPrompt(workingGame, apiConfig)
-                .then(({ imageUrl, visualPrompt }) => {
-                  workingGame = applyKeyArtToGame(workingGame, imageUrl, visualPrompt);
-                  sceneDone = true;
-                  advanceStep3();
-                })
-                .catch((err) => {
-                  if (err instanceof PixverseQuotaError) quotaHit = true;
-                  sceneFailed = true;
-                  advanceStep3();
-                })
-            );
-          }
+        let backdropError: unknown = null;
+        const backdropPromise = generateAllLocationBackdrops(workingGame, apiConfig, (p) => {
+          locDone = p.done;
+          const frac = (comicDone + p.done) / Math.max(1, pendingComicIndices.length + p.total);
+          bumpPercent(STEP_RANGE[2].from + frac * (STEP_RANGE[2].to - STEP_RANGE[2].from - 1));
+          setStep(2, 'active', formatStep3Status());
+        })
+          .then((g) => {
+            workingGame = g;
+          })
+          .catch((err) => {
+            backdropError = err;
+            const partial = (err as LocationAssetError)?.partialGame;
+            if (partial) workingGame = partial;
+          });
 
-          await Promise.allSettled([...comicTasks, ...sceneTasks]);
-          setStep(2, 'done', quotaHit ? `${formatStep3Status()}（部分触及 PixVerse 额度）` : formatStep3Status());
-        } else {
-          setStep(2, 'done', '开场漫画与场景素材已完整');
+        await Promise.all([comicPromise, backdropPromise]);
+        for (const c of comicResults) {
+          workingGame = applyComicPanelImageToGame(workingGame, c.idx, c.imageUrl, c.visualPrompt);
         }
+        if (backdropError) {
+          resumeGameRef.current = workingGame;
+          if (backdropError instanceof PixverseQuotaError) {
+            throw new Error('PixVerse 额度已用完，无法为每个地点生成专属场景画面。本次不会标记为 100% 可玩。');
+          }
+          throw backdropError;
+        }
+        const missingBg = findIncompleteLocations(workingGame).backdrops;
+        if (missingBg.length > 0) {
+          resumeGameRef.current = workingGame;
+          throw new LocationAssetError('backdrop', missingBg);
+        }
+        locDone = locationCount;
+        setStep(2, 'done', formatStep3Status());
       } else {
         setStep(2, 'done', '已跳过（当前模式未启用 PixVerse 代理）');
       }
       bumpPercent(STEP_RANGE[3].from);
 
-      // Step 4 (62% -> 92%): Fuse character into opening scene (for PNG cards) + PixVerse v6 locked-camera loop -> R2
+      // Step 4 (62% -> 92%): PNG cards fuse the character into EVERY location, then a locked-camera loop per location
       stageRef.current = 3;
       setActiveStep(3);
-      if (pixverseEnabled && !quotaHit && workingGame.portraitUrl) {
-        let fusionDone = false;
-        let loopDone = false;
-        let step4Note = '';
-
-        const loc0 = workingGame.locations?.[0];
-        if (workingGame.sourceKind === 'png' && loc0?.backdropGenerated && loc0.backdropUrl) {
-          setStep(3, 'active', `正在把主角融入「${loc0.name}」并校准清晰帧…`);
-          bumpPercent(66);
+      if (pixverseEnabled && workingGame.sourceKind !== 'showcase') {
+        if (workingGame.sourceKind === 'png' && workingGame.portraitUrl) {
+          setStep(3, 'active', '正在把主角融入各个场景…');
           try {
-            const compositeUrl = await fuseCharacterIntoScene(
-              workingGame,
-              workingGame.portraitUrl,
-              loc0.backdropUrl,
-              apiConfig
-            );
-            workingGame = {
-              ...workingGame,
-              stageCompositeUrl: compositeUrl,
-              pixverseLocationId: loc0.id,
-            };
-            fusionDone = true;
-            bumpPercent(76);
+            workingGame = await fuseCharacterIntoAllLocations(workingGame, apiConfig, (p) => {
+              setStep(3, 'active', `主角融入场景 ${p.done}/${p.total}`);
+              bumpPercent(STEP_RANGE[3].from + (p.done / Math.max(1, p.total)) * 8);
+            });
           } catch (err) {
             if (err instanceof PixverseQuotaError) {
-              quotaHit = true;
-              step4Note = 'PixVerse 额度已用完，已保留原卡静态立绘';
-            } else {
-              step4Note = '场景融合跳过，改用原卡立绘生成动态循环';
+              resumeGameRef.current = workingGame;
+              throw new Error('PixVerse 额度已用完，无法完成场景融合与动态循环。本次不会标记为 100% 可玩。');
             }
           }
         }
 
-        if (!quotaHit) {
-          setStep(
-            3,
-            'active',
-            fusionDone && loc0
-              ? `主角已融入「${loc0.name}」· 正在生成 PixVerse 固定机位动态循环…`
-              : '正在生成 PixVerse 固定机位动态循环…'
-          );
-          bumpPercent(Math.max(percentRef.current, 74));
-          try {
-            const loopSource = workingGame.stageCompositeUrl || workingGame.portraitUrl;
-            const loopUrl = await runIdleLoopJob(workingGame, apiConfig, { sourceImageUrl: loopSource });
-            workingGame = {
-              ...workingGame,
-              pixverseVideoUrl: loopUrl,
-              pixverseVideoKind: 'full',
-              ...(workingGame.stageCompositeUrl && loc0?.id ? { pixverseLocationId: loc0.id } : {}),
-            };
-            loopDone = true;
-            bumpPercent(STEP_RANGE[3].to);
-          } catch (err) {
-            if (err instanceof PixverseQuotaError) {
-              quotaHit = true;
-              step4Note = 'PixVerse 额度已用完，已保留高清静态舞台';
-            } else {
-              step4Note = '动态循环生成跳过，已保留高清静态舞台';
-            }
+        let loopDone = workingGame.locations.filter((l) => l.idleLoopGenerated && l.idleLoopUrl).length;
+        setStep(3, 'active', `${loopDone}/${locationCount} 场景动态循环`);
+        try {
+          workingGame = await generateAllLocationLoops(workingGame, apiConfig, (p) => {
+            loopDone = p.done;
+            setStep(3, 'active', `${p.done}/${p.total} 场景动态循环`);
+            bumpPercent(Math.max(percentRef.current, 72 + (p.done / Math.max(1, p.total)) * 19));
+          });
+        } catch (err) {
+          const partial = (err as LocationAssetError)?.partialGame;
+          if (partial) workingGame = partial;
+          resumeGameRef.current = workingGame;
+          if (err instanceof PixverseQuotaError) {
+            throw new Error('PixVerse 额度已用完，无法为每个地点生成专属动态循环。本次不会标记为 100% 可玩。');
           }
+          throw err;
         }
-
-        if (loopDone) {
-          setStep(
-            3,
-            'done',
-            fusionDone && loc0
-              ? `主角已融入「${loc0.name}」· 固定机位动态循环已托管至 R2`
-              : '固定机位动态循环已托管至 R2'
-          );
-        } else {
-          setStep(3, 'done', step4Note || '已保留静态舞台（可在后台随时重跑动效）');
+        const missingLoops = findIncompleteLocations(workingGame).loops;
+        if (missingLoops.length > 0) {
+          resumeGameRef.current = workingGame;
+          throw new LocationAssetError('loop', missingLoops);
         }
+        setStep(3, 'done', `${locationCount}/${locationCount} 场景动态循环已托管至 R2`);
       } else {
-        setStep(
-          3,
-          'done',
-          quotaHit
-            ? 'PixVerse 额度已用完，已保留静态舞台'
-            : !pixverseEnabled
-              ? '已跳过（当前模式未启用 PixVerse 代理）'
-              : '已保留静态舞台'
-        );
+        setStep(3, 'done', '已跳过（当前模式未启用 PixVerse 代理）');
       }
       bumpPercent(STEP_RANGE[4].from);
 
@@ -487,6 +448,16 @@ export const CreatorView: React.FC<Props> = ({
       setActiveStep(4);
       setStep(4, 'active', '正在打包全部 R2 素材并生成即开游玩短链…');
       const step4At = performance.now();
+
+      if (pixverseEnabled && workingGame.sourceKind !== 'showcase') {
+        const gate = findIncompleteLocations(workingGame);
+        if (gate.backdrops.length > 0 || gate.loops.length > 0) {
+          resumeGameRef.current = workingGame;
+          throw gate.backdrops.length > 0
+            ? new LocationAssetError('backdrop', gate.backdrops)
+            : new LocationAssetError('loop', gate.loops);
+        }
+      }
 
       let finalGame = workingGame;
       let playUrl = '';
@@ -551,6 +522,7 @@ export const CreatorView: React.FC<Props> = ({
           : prev
       );
       setErr(message);
+      setRetryKind(resumeGameRef.current ? 'resume' : lastLoaderRef.current ? 'restart' : null);
     } finally {
       stopPercentTimer();
       runningRef.current = false;
@@ -679,6 +651,24 @@ export const CreatorView: React.FC<Props> = ({
                   <div className="progress-error" role="alert">
                     <div className="progress-error-message">{err}</div>
                     <div className="progress-error-hint">可以在下方重新选择文件，或改用粘贴设定。</div>
+                    {retryKind && (
+                      <button
+                        type="button"
+                        className="btn primary"
+                        style={{ marginTop: 10 }}
+                        disabled={busy}
+                        onClick={() => {
+                          const last = lastLoaderRef.current;
+                          if (!last) return;
+                          void runPipeline(last.loader, {
+                            fileName: last.fileName,
+                            resume: retryKind === 'resume' && Boolean(resumeGameRef.current),
+                          });
+                        }}
+                      >
+                        {retryKind === 'resume' ? '重试补齐缺失的场景素材' : '重试'}
+                      </button>
+                    )}
                   </div>
                 )}
 

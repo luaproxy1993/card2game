@@ -62,8 +62,9 @@ export function applyKeyArtToGame(
   clearVideo = false
 ): GamePackage {
   const nextCast = game.cast.map((m, idx) => (idx === 0 ? { ...m, bustUrl: imageUrl } : m));
+  // Only the opening location follows the key art; other locations keep their own dedicated art.
   const nextLocations = game.locations.map((loc, idx) =>
-    idx === 0 || !loc.backdropUrl ? { ...loc, backdropUrl: imageUrl } : loc
+    idx === 0 ? { ...loc, backdropUrl: imageUrl, ...(clearVideo ? { idleLoopUrl: undefined, idleLoopGenerated: false } : {}) } : loc
   );
   const nextComic = (game.comicIntro || []).map((panel) =>
     panel.imageGenerated ? panel : { ...panel, image: imageUrl }
@@ -519,10 +520,12 @@ export function generateKeyArtFromVisualPrompt(
 export function runIdleLoopJob(
   game: GamePackage,
   apiConfig: ApiConfig,
-  opts?: { force?: boolean; sourceImageUrl?: string }
+  opts?: { force?: boolean; sourceImageUrl?: string; jobTag?: string }
 ): Promise<string> {
+  // Key by source image so different locations can render their own loops in parallel.
+  const jobKey = `${game.id}::${opts?.jobTag || ''}::${(opts?.sourceImageUrl || game.stageCompositeUrl || game.portraitUrl || '').slice(-48)}`;
   if (!opts?.force) {
-    const existing = activeJobs.get(game.id);
+    const existing = activeJobs.get(jobKey);
     if (existing) return existing;
   }
 
@@ -588,10 +591,10 @@ export function runIdleLoopJob(
     const rawVideoUrl = await pollPixverseVideo(base, videoId, 150_000);
     return await rehostPixverseUrlToR2(rawVideoUrl, apiConfig, game.id, 'idle-loop.mp4');
   })().finally(() => {
-    activeJobs.delete(game.id);
+    activeJobs.delete(jobKey);
   });
 
-  activeJobs.set(game.id, promise);
+  activeJobs.set(jobKey, promise);
   return promise;
 }
 
@@ -604,6 +607,27 @@ export function isSceneBackdropCandidate(game: GamePackage): boolean {
   const loc0 = game.locations?.[0];
   if (!loc0) return false;
   return !loc0.backdropGenerated;
+}
+
+export function locationWantsEmptyBackdrop(game: GamePackage): boolean {
+  return game.sourceKind === 'png' && Boolean(game.portraitUrl);
+}
+
+export function buildLocationScenePrompt(loc: LocationDef, game: GamePackage): string {
+  const styleAnchor = (game.visualPrompt || '').trim();
+  const own = (loc.visualPrompt || '').trim();
+  const desc = [loc.name, loc.description, loc.atmosphere].filter(Boolean).join(', ');
+  const who = game.characterName && game.characterName !== '旁白' ? game.characterName : '';
+  return [
+    own.length >= 16 ? own : `Vertical 9:16 cinematic scene illustration of "${desc || 'story scene'}" from "${game.title}".`,
+    styleAnchor ? `Keep exactly the same era, art style, color palette and rendering as this key visual: ${styleAnchor}` : '',
+    who ? `If a person appears, it is ${who}, consistent with the story.` : 'Show the place itself with lived-in atmospheric detail; any figures are small and part of the environment.',
+    'High-craft 2D anime / semi-realistic painterly illustration, locked static tripod camera, rich authentic era and cultural details, cinematic lighting.',
+    'Clearly depict THIS specific place so it is visually distinct from the other locations. Strictly NO text, NO subtitles, NO watermark, NO UI frames.',
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .slice(0, 900);
 }
 
 export function buildSceneBackdropPrompt(loc: LocationDef, game: GamePackage): string {
@@ -665,11 +689,12 @@ export function generateSceneBackdrop(
   locIndex: number,
   apiConfig: ApiConfig,
   customPrompt?: string,
-  opts?: { force?: boolean }
+  opts?: { force?: boolean; illustrated?: boolean }
 ): Promise<{ imageUrl: string; backdropPrompt: string }> {
   const loc = game.locations?.[locIndex];
   if (!loc) return Promise.reject(new Error(`未找到第 ${locIndex + 1} 个场景`));
-  const effectivePrompt = (customPrompt ?? loc.backdropPrompt ?? '').trim();
+  const illustrated = Boolean(opts?.illustrated);
+  const effectivePrompt = (customPrompt ?? (illustrated ? loc.visualPrompt : loc.backdropPrompt) ?? '').trim();
   const key = `${game.id}::loc-${locIndex}::${effectivePrompt.slice(0, 60)}`;
   if (!opts?.force) {
     const existing = activeBackdropJobs.get(key);
@@ -679,10 +704,12 @@ export function generateSceneBackdrop(
   const promise = (async () => {
     const base = apiConfig.sponsorProxyUrl.replace(/\/+$/, '');
     if (!base) throw new Error('未配置 PixVerse 代理地址');
-    const fullPrompt = buildSceneBackdropPrompt(
-      { ...loc, backdropPrompt: effectivePrompt || loc.backdropPrompt },
-      game
-    );
+    const fullPrompt = illustrated
+      ? buildLocationScenePrompt({ ...loc, visualPrompt: effectivePrompt || loc.visualPrompt }, game)
+      : buildSceneBackdropPrompt(
+          { ...loc, backdropPrompt: effectivePrompt || loc.backdropPrompt },
+          game
+        );
     const resp = await fetch(`${base}/api/pixverse`, {
       method: 'POST',
       headers: sponsorHeaders({
@@ -1008,4 +1035,297 @@ export async function generateComicActImages(
       }
     })
   );
+}
+
+
+// ==================== Per-Location Dedicated Art & Loops (asset-completeness gate) ====================
+
+export class LocationAssetError extends Error {
+  failedLocations: string[];
+  kind: 'backdrop' | 'loop';
+  partialGame?: GamePackage;
+  constructor(kind: 'backdrop' | 'loop', failedLocations: string[], detail?: string, partialGame?: GamePackage) {
+    const label = kind === 'backdrop' ? '场景画面' : '场景动态循环';
+    super(
+      `${label}未能为以下地点生成专属素材：${failedLocations.map((n) => `「${n}」`).join('、')}。` +
+        `为避免多个地点共用同一张画面，本次不会标记为 100% 可玩。请点击「重试」补齐这些地点。` +
+        (detail ? `（${detail}）` : '')
+    );
+    this.name = 'LocationAssetError';
+    this.kind = kind;
+    this.failedLocations = failedLocations;
+    this.partialGame = partialGame;
+  }
+}
+
+async function runInBatches<T>(items: T[], size: number, fn: (item: T) => Promise<void>): Promise<void> {
+  for (let i = 0; i < items.length; i += size) {
+    await Promise.allSettled(items.slice(i, i + size).map((it) => fn(it)));
+  }
+}
+
+async function withOneRetry<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (err instanceof PixverseQuotaError) throw err;
+    await sleep(1500);
+    return await fn();
+  }
+}
+
+export interface LocationAssetProgress {
+  done: number;
+  total: number;
+  failed: string[];
+}
+
+/**
+ * Generate a dedicated backdrop / scene illustration for EVERY declared location
+ * (concurrent batches of 4, one retry each). Returns a new game.
+ * Throws LocationAssetError if any location still lacks its own unique image.
+ */
+export async function generateAllLocationBackdrops(
+  game: GamePackage,
+  apiConfig: ApiConfig,
+  onProgress?: (p: LocationAssetProgress) => void
+): Promise<GamePackage> {
+  const illustrated = !locationWantsEmptyBackdrop(game);
+  const locs = game.locations || [];
+  const total = locs.length;
+  const results = new Map<number, { imageUrl: string; prompt: string }>();
+  const errors = new Map<number, string>();
+
+  locs.forEach((loc, idx) => {
+    if (loc.backdropGenerated && loc.backdropUrl) {
+      results.set(idx, {
+        imageUrl: loc.backdropUrl,
+        prompt: (illustrated ? loc.visualPrompt : loc.backdropPrompt) || '',
+      });
+    }
+  });
+  let done = results.size;
+  onProgress?.({ done, total, failed: [] });
+
+  const pending = locs.map((_, idx) => idx).filter((idx) => !results.has(idx));
+  await runInBatches(pending, 4, async (idx) => {
+    try {
+      const res = await withOneRetry(() =>
+        generateSceneBackdrop(game, idx, apiConfig, undefined, { force: true, illustrated })
+      );
+      results.set(idx, { imageUrl: res.imageUrl, prompt: res.backdropPrompt });
+    } catch (err) {
+      errors.set(idx, err instanceof Error ? err.message : String(err));
+      console.warn(`[card2game] location backdrop failed: ${locs[idx]?.name}`, err);
+    } finally {
+      done += 1;
+      onProgress?.({
+        done,
+        total,
+        failed: [...errors.keys()].map((i) => locs[i]?.name || `场景 ${i + 1}`),
+      });
+    }
+  });
+
+  const seen = new Map<string, number>();
+  const bad = new Set<number>();
+  locs.forEach((_, idx) => {
+    const r = results.get(idx);
+    if (!r || !r.imageUrl) {
+      bad.add(idx);
+      return;
+    }
+    if (seen.has(r.imageUrl)) bad.add(idx);
+    else seen.set(r.imageUrl, idx);
+  });
+
+  const nextLocations = locs.map((loc, idx) => {
+    const r = results.get(idx);
+    if (!r || bad.has(idx)) {
+      // Never copy another location's art.
+      if (loc.backdropGenerated && loc.backdropUrl && !bad.has(idx)) return loc;
+      return { ...loc, backdropUrl: '', backdropGenerated: false };
+    }
+    return {
+      ...loc,
+      backdropUrl: r.imageUrl,
+      backdropGenerated: true,
+      ...(illustrated
+        ? { visualPrompt: r.prompt || loc.visualPrompt }
+        : { backdropPrompt: r.prompt || loc.backdropPrompt }),
+    };
+  });
+
+  let next: GamePackage = { ...game, locations: nextLocations };
+  const first = nextLocations[0];
+  if (first?.backdropGenerated && first.backdropUrl) {
+    next = { ...next, backdropUrl: first.backdropUrl };
+    if (illustrated) {
+      const firstUrl = first.backdropUrl;
+      next = {
+        ...next,
+        portraitUrl: firstUrl,
+        coverUrl: firstUrl,
+        cast: next.cast.map((m, i) => (i === 0 ? { ...m, bustUrl: firstUrl } : m)),
+      };
+    }
+  }
+
+  if (bad.size > 0) {
+    throw new LocationAssetError(
+      'backdrop',
+      [...bad].sort((a, b) => a - b).map((i) => locs[i]?.name || `场景 ${i + 1}`),
+      [...errors.values()][0],
+      next
+    );
+  }
+  return next;
+}
+
+/**
+ * PNG character cards: fuse the uploaded character into EVERY location's dedicated empty backdrop.
+ * Fusion failure for a location falls back to that location's own backdrop (still unique), never another location.
+ */
+export async function fuseCharacterIntoAllLocations(
+  game: GamePackage,
+  apiConfig: ApiConfig,
+  onProgress?: (p: LocationAssetProgress) => void
+): Promise<GamePackage> {
+  if (!locationWantsEmptyBackdrop(game)) return game;
+  const locs = game.locations || [];
+  const composites = new Map<number, string>();
+  locs.forEach((loc, idx) => {
+    if (loc.stageCompositeUrl) composites.set(idx, loc.stageCompositeUrl);
+    else if (idx === 0 && game.stageCompositeUrl && (!game.pixverseLocationId || game.pixverseLocationId === loc.id)) {
+      composites.set(0, game.stageCompositeUrl);
+    }
+  });
+  let done = composites.size;
+  const total = locs.length;
+  onProgress?.({ done, total, failed: [] });
+  const pending = locs
+    .map((_, idx) => idx)
+    .filter((idx) => !composites.has(idx) && Boolean(locs[idx].backdropGenerated && locs[idx].backdropUrl));
+  await runInBatches(pending, 4, async (idx) => {
+    try {
+      const url = await withOneRetry(() =>
+        fuseCharacterIntoScene(game, game.portraitUrl, locs[idx].backdropUrl!, apiConfig, { force: true })
+      );
+      composites.set(idx, url);
+    } catch (err) {
+      if (err instanceof PixverseQuotaError) throw err;
+      console.warn(`[card2game] fusion failed for location ${locs[idx]?.name}; using its own backdrop`, err);
+    } finally {
+      done += 1;
+      onProgress?.({ done, total, failed: [] });
+    }
+  });
+  const nextLocations = locs.map((loc, idx) =>
+    composites.has(idx) ? { ...loc, stageCompositeUrl: composites.get(idx) } : loc
+  );
+  const first = nextLocations[0];
+  return {
+    ...game,
+    locations: nextLocations,
+    ...(first?.stageCompositeUrl ? { stageCompositeUrl: first.stageCompositeUrl, pixverseLocationId: first.id } : {}),
+  };
+}
+
+export function locationLoopSource(game: GamePackage, idx: number): string {
+  const loc = game.locations?.[idx];
+  if (!loc) return '';
+  if (loc.stageCompositeUrl) return loc.stageCompositeUrl;
+  if (idx === 0 && game.stageCompositeUrl && (!game.pixverseLocationId || game.pixverseLocationId === loc.id)) {
+    return game.stageCompositeUrl;
+  }
+  return loc.backdropUrl || '';
+}
+
+/**
+ * Generate a locked-camera PixVerse v6 seamless loop for EVERY declared location
+ * (concurrent batches of 4, one retry each). Throws LocationAssetError if any location
+ * still lacks its own loop.
+ */
+export async function generateAllLocationLoops(
+  game: GamePackage,
+  apiConfig: ApiConfig,
+  onProgress?: (p: LocationAssetProgress) => void
+): Promise<GamePackage> {
+  const locs = game.locations || [];
+  const total = locs.length;
+  const loops = new Map<number, string>();
+  const errors = new Map<number, string>();
+  locs.forEach((loc, idx) => {
+    if (loc.idleLoopGenerated && loc.idleLoopUrl) loops.set(idx, loc.idleLoopUrl);
+  });
+  let done = loops.size;
+  onProgress?.({ done, total, failed: [] });
+  const pending = locs.map((_, idx) => idx).filter((idx) => !loops.has(idx));
+  await runInBatches(pending, 4, async (idx) => {
+    const source = locationLoopSource(game, idx);
+    try {
+      if (!source) throw new Error(`「${locs[idx]?.name}」没有可用的场景源图`);
+      const url = await withOneRetry(() =>
+        runIdleLoopJob(game, apiConfig, { force: true, sourceImageUrl: source, jobTag: `loc-${idx}` })
+      );
+      if (!url) throw new Error('动态循环未返回地址');
+      loops.set(idx, url);
+    } catch (err) {
+      errors.set(idx, err instanceof Error ? err.message : String(err));
+      console.warn(`[card2game] location loop failed: ${locs[idx]?.name}`, err);
+    } finally {
+      done += 1;
+      onProgress?.({
+        done,
+        total,
+        failed: [...errors.keys()].map((i) => locs[i]?.name || `场景 ${i + 1}`),
+      });
+    }
+  });
+
+  const seen = new Set<string>();
+  const bad = new Set<number>();
+  locs.forEach((_, idx) => {
+    const u = loops.get(idx);
+    if (!u || seen.has(u)) bad.add(idx);
+    else seen.add(u);
+  });
+  const nextLocations = locs.map((loc, idx) =>
+    loops.has(idx) && !bad.has(idx)
+      ? { ...loc, idleLoopUrl: loops.get(idx), idleLoopGenerated: true }
+      : { ...loc, idleLoopUrl: undefined, idleLoopGenerated: false }
+  );
+  const next: GamePackage = {
+    ...game,
+    locations: nextLocations,
+    ...(nextLocations[0]?.idleLoopUrl
+      ? { pixverseVideoUrl: nextLocations[0].idleLoopUrl, pixverseVideoKind: 'full' as const }
+      : {}),
+  };
+  if (bad.size > 0) {
+    throw new LocationAssetError(
+      'loop',
+      [...bad].sort((a, b) => a - b).map((i) => locs[i]?.name || `场景 ${i + 1}`),
+      [...errors.values()][0],
+      next
+    );
+  }
+  return next;
+}
+
+/** Hard gate: every declared location owns a unique backdrop and a unique loop. */
+export function findIncompleteLocations(game: GamePackage): { backdrops: string[]; loops: string[] } {
+  const locs = game.locations || [];
+  const backdrops: string[] = [];
+  const loops: string[] = [];
+  const seenBg = new Set<string>();
+  const seenLoop = new Set<string>();
+  locs.forEach((loc, idx) => {
+    const name = loc.name || `场景 ${idx + 1}`;
+    if (!loc.backdropGenerated || !loc.backdropUrl || seenBg.has(loc.backdropUrl)) backdrops.push(name);
+    if (loc.backdropUrl) seenBg.add(loc.backdropUrl);
+    if (!loc.idleLoopUrl || seenLoop.has(loc.idleLoopUrl)) loops.push(name);
+    if (loc.idleLoopUrl) seenLoop.add(loc.idleLoopUrl);
+  });
+  return { backdrops, loops };
 }

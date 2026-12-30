@@ -123,11 +123,18 @@ export const PlayView: React.FC<Props> = ({
 
   const currentLoc =
     game.locations.find((l) => l.id === game.currentLocationId) || game.locations[0];
-  const bgUrl = currentLoc?.backdropUrl || game.backdropUrl;
+  const isOpeningLoc = Boolean(currentLoc && game.locations[0] && currentLoc.id === game.locations[0].id);
+  const bgUrl =
+    currentLoc?.stageCompositeUrl ||
+    currentLoc?.backdropUrl ||
+    (isOpeningLoc ? game.stageCompositeUrl || game.backdropUrl : '') ||
+    // Legacy saved games that never generated per-location art may still share the game backdrop.
+    (game.locations.some((l) => l.backdropGenerated) ? '' : game.backdropUrl);
   const activeCast =
     game.cast.find((c) => c.id === game.activeCastId) || game.cast[0];
   const bustUrl = activeCast?.bustUrl || game.portraitUrl;
   const sceneLoopUrl = currentLoc?.idleLoopUrl || '';
+  const hasPerLocationLoops = game.locations.some((l) => Boolean(l.idleLoopUrl));
   const splatUrl = currentLoc?.splatUrl || '';
   const showSplat = Boolean(splatUrl && splatEnabled && !splatFailed);
 
@@ -147,16 +154,19 @@ export const PlayView: React.FC<Props> = ({
       return next;
     });
   }, []);
-  const matchesLoopLocation =
-    !game.pixverseLocationId || !currentLoc?.id || game.pixverseLocationId === currentLoc.id;
+  const matchesLoopLocation = hasPerLocationLoops
+    ? // Per-location loops exist: the game-level loop only belongs to the opening location.
+      (!game.pixverseLocationId || game.pixverseLocationId === currentLoc?.id) && isOpeningLoc
+    : !game.pixverseLocationId || !currentLoc?.id || game.pixverseLocationId === currentLoc.id;
   const fullFrameLoop =
+    !sceneLoopUrl &&
     game.pixverseVideoUrl &&
     (game.pixverseVideoKind === 'full' || game.sourceKind !== 'showcase') &&
     matchesLoopLocation
       ? game.pixverseVideoUrl
       : '';
   const bustLoopUrl =
-    game.pixverseVideoUrl && !fullFrameLoop && matchesLoopLocation ? game.pixverseVideoUrl : '';
+    !sceneLoopUrl && game.pixverseVideoUrl && !fullFrameLoop && matchesLoopLocation ? game.pixverseVideoUrl : '';
   const stageCompositeStill =
     !fullFrameLoop && game.stageCompositeUrl && matchesLoopLocation ? game.stageCompositeUrl : '';
   const sbsUrl =
@@ -432,6 +442,7 @@ export const PlayView: React.FC<Props> = ({
         {/* Layer 1: Full-screen 100dvh scene backdrop + scene loop video */}
         {bgUrl && (
           <img
+            key={`${currentLoc?.id || ''}-${bgUrl}`}
             ref={bgImgRef}
             className="play-bg-media"
             src={bgUrl}
@@ -440,7 +451,7 @@ export const PlayView: React.FC<Props> = ({
         )}
         {sceneLoopUrl && (
           <video
-            key={sceneLoopUrl}
+            key={`${currentLoc?.id || ''}-${sceneLoopUrl}`}
             ref={bgVideoRef}
             className="play-bg-media play-bg-video"
             src={sceneLoopUrl}
@@ -1126,10 +1137,10 @@ export const PlayView: React.FC<Props> = ({
                         setOverlay(null);
                       }}
                     >
-                      {loc.backdropUrl && (
+                      {(loc.stageCompositeUrl || loc.backdropUrl || game.portraitUrl) && (
                         <img
                           className="play-thumb"
-                          src={loc.backdropUrl}
+                          src={loc.stageCompositeUrl || loc.backdropUrl || game.portraitUrl}
                           alt={loc.name}
                         />
                       )}

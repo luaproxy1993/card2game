@@ -487,7 +487,11 @@ export const App: React.FC = () => {
     setActiveGame({
       ...activeGame,
       currentLocationId: loc.id,
-      backdropUrl: loc.backdropUrl || activeGame.backdropUrl,
+      backdropUrl:
+        loc.stageCompositeUrl ||
+        loc.backdropUrl ||
+        (loc.id === activeGame.locations[0]?.id ? activeGame.backdropUrl : '') ||
+        (activeGame.locations.some((l) => l.backdropGenerated) ? '' : activeGame.backdropUrl),
       activeCastId: sceneCast?.id || activeGame.activeCastId,
       characterName: sceneCast?.name || activeGame.characterName,
       characterRole: sceneCast?.role || activeGame.characterRole,

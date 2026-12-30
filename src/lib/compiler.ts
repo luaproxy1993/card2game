@@ -636,7 +636,7 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
 【关键约束】
 1. characterName 必须是立绘对应的主要互动角色（NPC / 女主或男主，例如 {{char 1}} 或 <Main_Character> 中的姓名）。绝对不能填玩家 {{user}}/<user> 的身份、头衔或占位词（如「刘家独子」「主角」「玩家」「你」）。
 2. title 优先保留原卡故事名（如果原卡 name 本身就是故事名，如「迟归人」，直接保留）。
-3. 纯文本模拟器中，若没有适合作为主要互动 NPC 的固定角色，characterName 填「旁白」。绝对不能把游戏标题当作角色名。title 去掉首尾 emoji 和装饰符号。locations 必须是符合原作的具体地点名称，不得使用空泛占位地名。所有字段保持简洁，确保完整返回 JSON。
+3. 纯文本模拟器中，若没有适合作为主要互动 NPC 的固定角色，characterName 填「旁白」。绝对不能把游戏标题当作角色名。title 去掉首尾 emoji 和装饰符号。locations 必须是符合原作的具体地点名称，不得使用空泛占位地名；原作明确出现或设定的地点要全部列出（通常 3-6 个），不得省略。所有字段保持简洁，确保完整返回 JSON。
 4. comicIntro 必须严格依据原卡 firstMes（若为空则依据原作描述）的真实剧情，提炼 3 幕前期交代漫画（每幕含中文 title、40-90 字中文 caption、以及 35-65 词英文 visualPrompt）。硬性要求：每一幕的 visualPrompt 必须忠实描绘该幕剧情发生的真实具体场景、人物年龄/姿态、环境道具、时间光线与氛围（例如老人病榻医院病房黄昏、重返十八岁盛夏教室窗边、校门口或课桌重逢等），三幕画面必须截然不同且有剧情推进感，绝对禁止三幕都画成同一张主角大头立绘！保持与原作一致的 2D 动漫/半写实插画画风，4:3 横版分镜构图，禁止文字水印，且不得包含任何 XML/HTML/插件占位标签（如 <StatusPlaceHolderImpl/>）。
 只输出严格 JSON：
 {
@@ -647,7 +647,7 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
   "speechStyle": "20-50字口吻指南",
   "objective": "15-36字当前目标",
   "visualPrompt": "45-85词英文画面提示词（9:16竖屏，严格还原原作的时代背景、地域文化、核心地点与氛围，写明2D动漫/半写实插画画风与光线构图，绝不使用西式随机素材，禁止文字水印）",
-  "locations": [{"id":"loc-1","name":"地点名","description":"一句描写","atmosphere":"氛围","backdropPrompt":"30-55词英文9:16空镜场景背景提示词（2D anime semi-realistic background illustration，精确描绘该地点建筑/陈设/光线/时代感，严格无前景人物 NO people, NO characters, no text）"}],
+  "locations": [{"id":"loc-1","name":"地点名","description":"一句描写","atmosphere":"氛围","backdropPrompt":"30-55词英文9:16空镜场景背景提示词（2D anime semi-realistic background illustration，精确描绘该地点建筑/陈设/光线/时代感，严格无前景人物 NO people, NO characters, no text；每个地点的 backdropPrompt 必须描绘各自不同的场所，并与 visualPrompt 保持同一时代、同一画风）"}],
   "stats": [{"id":"stat-1","label":"2-4字数值名","value":30,"min":0,"max":100}],
   "choices": [{"id":"c1","label":"短选项1"},{"id":"c2","label":"短选项2"},{"id":"c3","label":"短选项3"}],
 ${!raw.firstMes.trim() ? '  "openingNarration": "120-260字忠实于原设定的开场白（原设定无显式开场白时必填）",\n' : ''}  "comicIntro": [
@@ -697,12 +697,14 @@ ${!raw.firstMes.trim() ? '  "openingNarration": "120-260字忠实于原设定的
 
     const locations =
       Array.isArray(parsed.locations) && parsed.locations.length >= 2
-        ? (parsed.locations as Array<Record<string, unknown>>).slice(0, 4).map((l, idx) => ({
+        ? (parsed.locations as Array<Record<string, unknown>>).map((l, idx) => ({
             id: String(l.id || `loc-${idx + 1}`),
             name: String(l.name || `场景 ${idx + 1}`),
             description: String(l.description || ''),
             atmosphere: String(l.atmosphere || ''),
-            backdropUrl: localBase.backdropUrl,
+            // Never seed every location with one shared image: each location gets its own
+            // dedicated backdrop later (only locations[0] may carry the base fallback).
+            backdropUrl: idx === 0 ? localBase.backdropUrl : '',
             backdropPrompt:
               typeof l.backdropPrompt === 'string' && l.backdropPrompt.trim().length >= 16
                 ? l.backdropPrompt.trim()

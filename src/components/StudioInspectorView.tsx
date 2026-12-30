@@ -23,6 +23,9 @@ import {
   generateComicPanelImage,
   generateKeyArtFromVisualPrompt,
   generateSceneBackdrop,
+  fuseCharacterIntoScene,
+  locationWantsEmptyBackdrop,
+  locationLoopSource,
   runIdleLoopJob,
   uploadCustomVisualToR2,
 } from '../lib/pixverseIdle';
@@ -65,6 +68,7 @@ export const StudioInspectorView: React.FC<Props> = ({
   const [visualErr, setVisualErr] = useState<string | null>(null);
   const [comicActBusy, setComicActBusy] = useState<number | null>(null);
   const [backdropBusy, setBackdropBusy] = useState<boolean>(false);
+  const [locBusy, setLocBusy] = useState<string | null>(null);
   const customImgInputRef = React.useRef<HTMLInputElement | null>(null);
   const comicFileInputRef = React.useRef<HTMLInputElement | null>(null);
   const comicUploadTargetRef = React.useRef<number>(0);
@@ -338,6 +342,98 @@ export const StudioInspectorView: React.FC<Props> = ({
       return { ...prev, portraitUrl: dataUrl, cast: nextCast };
     });
     showToast('立绘已更新');
+  };
+
+  const handleRegenerateLocationArt = async (idx: number) => {
+    const loc = draft.locations[idx];
+    if (!loc || locBusy) return;
+    if (!canUsePixverse(apiConfig)) {
+      setVisualErr('重绘场景画面需要开启「作者请客」PixVerse 代理。');
+      return;
+    }
+    setVisualErr(null);
+    setLocBusy(`art-${idx}`);
+    setVisualStatus(`正在重绘「${loc.name}」的专属场景画面…`);
+    try {
+      const empty = locationWantsEmptyBackdrop(draft);
+      const { imageUrl, backdropPrompt } = await generateSceneBackdrop(
+        draft,
+        idx,
+        apiConfig,
+        empty ? loc.backdropPrompt : loc.visualPrompt,
+        { force: true, illustrated: !empty }
+      );
+      let next = applySceneBackdropToGame(draft, idx, imageUrl, empty ? backdropPrompt : undefined);
+      let composite: string | undefined;
+      if (empty) {
+        try {
+          composite = await fuseCharacterIntoScene(next, next.portraitUrl, imageUrl, apiConfig, { force: true });
+        } catch {
+          composite = undefined;
+        }
+      }
+      next = {
+        ...next,
+        locations: next.locations.map((l, i) =>
+          i === idx
+            ? {
+                ...l,
+                ...(empty ? {} : { visualPrompt: backdropPrompt }),
+                stageCompositeUrl: composite,
+                idleLoopUrl: undefined,
+                idleLoopGenerated: false,
+              }
+            : l
+        ),
+        ...(idx === 0 && composite ? { stageCompositeUrl: composite } : {}),
+        ...(idx === 0 && !empty ? { portraitUrl: imageUrl, coverUrl: imageUrl } : {}),
+      };
+      await persistVisualDraft(next, `「${loc.name}」场景画面已重绘，请再为它重新生成动态循环`);
+      setVisualStatus(`「${loc.name}」场景画面已更新。`);
+    } catch (e) {
+      setVisualErr(e instanceof Error ? e.message : '场景画面重绘失败，请重试');
+      setVisualStatus(null);
+    } finally {
+      setLocBusy(null);
+    }
+  };
+
+  const handleRegenerateLocationLoop = async (idx: number) => {
+    const loc = draft.locations[idx];
+    if (!loc || locBusy) return;
+    if (!canUsePixverse(apiConfig)) {
+      setVisualErr('动态循环需要开启「作者请客」PixVerse 代理。');
+      return;
+    }
+    const source = locationLoopSource(draft, idx);
+    if (!source) {
+      setVisualErr(`「${loc.name}」还没有场景画面，请先重绘该场景画面。`);
+      return;
+    }
+    setVisualErr(null);
+    setLocBusy(`loop-${idx}`);
+    setVisualStatus(`正在为「${loc.name}」生成固定机位无缝动态循环…`);
+    try {
+      const url = await runIdleLoopJob(draft, apiConfig, {
+        force: true,
+        sourceImageUrl: source,
+        jobTag: `studio-loc-${idx}`,
+      });
+      const next: GamePackage = {
+        ...draft,
+        locations: draft.locations.map((l, i) =>
+          i === idx ? { ...l, idleLoopUrl: url, idleLoopGenerated: true } : l
+        ),
+        ...(idx === 0 ? { pixverseVideoUrl: url, pixverseVideoKind: 'full' as const } : {}),
+      };
+      await persistVisualDraft(next, `「${loc.name}」动态循环已更新`);
+      setVisualStatus(`「${loc.name}」动态循环已就绪。`);
+    } catch (e) {
+      setVisualErr(e instanceof Error ? e.message : '动态循环生成失败，请重试');
+      setVisualStatus(null);
+    } finally {
+      setLocBusy(null);
+    }
   };
 
   const handleSceneBgUpload = async (idx: number, e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1091,8 +1187,8 @@ export const StudioInspectorView: React.FC<Props> = ({
                 {draft.locations.map((loc, idx) => (
                   <div className="scene-card" key={loc.id}>
                     <div className="scene-thumb-wrap">
-                      {loc.backdropUrl ? (
-                        <img className="scene-thumb" src={loc.backdropUrl} alt={loc.name} />
+                      {loc.stageCompositeUrl || loc.backdropUrl ? (
+                        <img className="scene-thumb" src={loc.stageCompositeUrl || loc.backdropUrl} alt={loc.name} />
                       ) : (
                         <div className="scene-thumb empty">暂无底图</div>
                       )}
@@ -1140,6 +1236,52 @@ export const StudioInspectorView: React.FC<Props> = ({
                             updateScene(idx, { splatUrl: e.target.value.trim() || undefined })
                           }
                         />
+                      </div>
+                      <div className="ins-field">
+                        <label>该场景专属画面提示词</label>
+                        <textarea
+                          rows={2}
+                          value={(locationWantsEmptyBackdrop(draft) ? loc.backdropPrompt : loc.visualPrompt || loc.backdropPrompt) || ''}
+                          placeholder="English 9:16 prompt describing this specific location"
+                          onChange={(e) =>
+                            updateScene(
+                              idx,
+                              locationWantsEmptyBackdrop(draft)
+                                ? { backdropPrompt: e.target.value }
+                                : { visualPrompt: e.target.value }
+                            )
+                          }
+                        />
+                      </div>
+                      {loc.idleLoopUrl && (
+                        <video
+                          key={loc.idleLoopUrl}
+                          src={loc.idleLoopUrl}
+                          poster={loc.stageCompositeUrl || loc.backdropUrl || undefined}
+                          autoPlay
+                          loop
+                          muted
+                          playsInline
+                          style={{ width: 120, aspectRatio: '9 / 16', objectFit: 'cover', borderRadius: 8 }}
+                        />
+                      )}
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', margin: '8px 0' }}>
+                        <button
+                          type="button"
+                          className="btn secondary"
+                          disabled={Boolean(locBusy)}
+                          onClick={() => void handleRegenerateLocationArt(idx)}
+                        >
+                          {locBusy === `art-${idx}` ? '正在重绘…' : '重绘此场景画面'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn secondary"
+                          disabled={Boolean(locBusy)}
+                          onClick={() => void handleRegenerateLocationLoop(idx)}
+                        >
+                          {locBusy === `loop-${idx}` ? '正在生成循环…' : '重新生成此场景动态循环'}
+                        </button>
                       </div>
                       <div className="scene-foot">
                         <span>ID: {loc.id}</span>

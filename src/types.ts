@@ -49,6 +49,12 @@ export interface LocationDef {
   backdropGenerated?: boolean;
   /** Scene idle loop video, played over the still backdrop. */
   idleLoopUrl?: string;
+  /** Rich scene-specific illustration prompt (kept alongside backdropPrompt). */
+  visualPrompt?: string;
+  /** Character fused into this location's backdrop (PNG character cards). */
+  stageCompositeUrl?: string;
+  /** True when idleLoopUrl was generated specifically for this location. */
+  idleLoopGenerated?: boolean;
   /** Optional 3D Gaussian Splatting scene URL (.spz / .splat / .ply). */
   splatUrl?: string;
 }
