@@ -397,9 +397,9 @@ export function compileCardLocally(
     locations,
     stats,
     statusTags: [],
-    inventory: [
-      { id: 'item-note', name: '随身便签', description: '记着你刚整理好的关键信息。', qty: 1 },
-    ],
+    inventory: isPrompt
+      ? []
+      : [{ id: 'item-note', name: '随身便签', description: '记着你刚整理好的关键信息。', qty: 1 }],
     currentNarration: narration,
     currentSpeaker: charName,
     currentSpeech: speech,
@@ -526,7 +526,7 @@ async function callChatCompletionInner(
         body: JSON.stringify({
           model: apiConfig.model || 'deepseek-chat',
           messages,
-          max_tokens: Math.min(maxTokens, 4000),
+          max_tokens: Math.min(maxTokens, 6000),
           temperature: 0.8,
           ...(useJson ? { response_format: { type: 'json_object' } } : {}),
         }),
@@ -567,7 +567,7 @@ async function callChatCompletionInner(
         body: JSON.stringify({
           model: apiConfig.model || 'deepseek-chat',
           messages,
-          max_tokens: Math.min(maxTokens, 4000),
+          max_tokens: Math.min(maxTokens, 6000),
           temperature: 0.8,
           ...(useJson ? { response_format: { type: 'json_object' } } : {}),
         }),
@@ -630,30 +630,61 @@ export async function compileCardToGame(
   }
 
   const featured = inferFeaturedCharacter(raw);
-  const compilerPrompt = `你是 Card2Game 游戏编译器。请把下面导入的角色卡/文游设定编译成简体中文互动游戏 JSON。
+  const compilerPrompt = `你是 Card2Game 高精度游戏编译器。请把下面导入的角色卡/文游设定完整拆解并编译成简体中文互动游戏 JSON，绝不掐头去尾、绝不丢失原作核心系统。
 ${NATURAL_SPOKEN_CHINESE_RULE}
-只负责搭建界面结构（场景、数值、初始选项、目标、口吻、三幕式开场漫画摘要），不要改写或缩写原卡的开场白与原卡指令。
-【关键约束】
+只负责搭建完整的结构化规则与界面骨架（地点、全量属性、时间历法、特色系统、开局完整选项、文风篇幅、物品规则、多结局清单、初始状态、三幕式开场漫画），不要改写或缩写原卡的开场白与原卡指令。
+【关键硬性约束】
 1. characterName 必须是立绘对应的主要互动角色（NPC / 女主或男主，例如 {{char 1}} 或 <Main_Character> 中的姓名）。绝对不能填玩家 {{user}}/<user> 的身份、头衔或占位词（如「刘家独子」「主角」「玩家」「你」）。
-2. title 优先保留原卡故事名（如果原卡 name 本身就是故事名，如「迟归人」，直接保留）。
-3. 纯文本模拟器中，若没有适合作为主要互动 NPC 的固定角色，characterName 填「旁白」。绝对不能把游戏标题当作角色名。title 去掉首尾 emoji 和装饰符号。locations 必须是符合原作的具体地点名称，不得使用空泛占位地名；原作明确出现或设定的地点要全部列出（通常 3-6 个），不得省略。所有字段保持简洁，确保完整返回 JSON。
-4. comicIntro 必须严格依据原卡 firstMes（若为空则依据原作描述）的真实剧情，提炼 3 幕前期交代漫画（每幕含中文 title、40-90 字中文 caption、以及 35-65 词英文 visualPrompt）。硬性要求：每一幕的 visualPrompt 必须忠实描绘该幕剧情发生的真实具体场景、人物年龄/姿态、环境道具、时间光线与氛围（例如老人病榻医院病房黄昏、重返十八岁盛夏教室窗边、校门口或课桌重逢等），三幕画面必须截然不同且有剧情推进感，绝对禁止三幕都画成同一张主角大头立绘！保持与原作一致的 2D 动漫/半写实插画画风，4:3 横版分镜构图，禁止文字水印，且不得包含任何 XML/HTML/插件占位标签（如 <StatusPlaceHolderImpl/>）。
+2. title 优先保留原卡故事名，去掉首尾 emoji 和装饰符号。纯文本模拟器中若没有单一固定主角 NPC，characterName 填「旁白」，绝不能把游戏标题当作角色名。
+3. locations 必须保留原作明确出现或设定的全部核心地点（通常 4-6 个），每个地点给出具体场所名与互不重复的英文空镜 backdropPrompt，不得省略或敷衍。
+4. stats 必须保留原作定义的【全部】核心数值（最多 8 项，绝不截断成 4 项！）；金额/资金/粉丝量等可突破 100 的数值请按原作设合理 max 与 unit（如 "万"、"两"、"%"）。
+5. choices：若原作开局是身份/出身/国家/学段等捏人步骤，必须把该步骤的全部选项完整列出（最多 8 个，如京圈名媛的 8 个出身、娱乐圈的 6 种皇族身份），不得压成 3-4 个！若原作要求固定 5 选项，请给齐 4-5 个有真实风险/收益权衡的选项（每项可带 4-10 字短 hint 标注风格或代价）。
+6. timeSystem：准确抽取原作时间单位（如「月」「周」「天」「历史年月」「回合」）、起始时间标签（如「第1月」「第1周·周一」「1898年秋」）、每回合推进说明，以及 3-6 个关键时间节点/考核里程碑（milestones）。
+7. styleGuide：准确抽取原作的文风基调（如「半文言与白话交织、报刊书信质感」「内娱爽文+data报告」「写实校园高压节奏」）、目标正文篇幅（minChars/maxChars）、每回合选项数（choiceCount，4-8）、是否允许自由输入（allowCustomChoice）、是否禁用物品栏（disableInventory，若原作明确禁止物品栏必须填 true）、禁忌要素（bannedElements）、以及 4-8 个原作最核心的特色玩法系统（specialSystems，如「D20判定骰」「粉丝超话与打投」「并发待办池」「钱庄账簿」「先辈有言小卡」「伤病康复链」）。
+8. endings：抽取原作的 3-8 个明确结局（含 id、title、触发条件 trigger、基调 tone）。
+9. initialState：若原作定义了初始资金/银钱（currencies）、初始隐藏值（hiddenStats，如赤诚/风险/体重）、初始关键 NPC 及关系（npcs）、初始待办（todos）或初始行囊信物（initialInventory），一并完整抽出。
+10. comicIntro：严格依据原卡 firstMes（或原作核心开局）提炼 3 幕前期交代漫画（每幕中文 title、40-90 字 caption、35-65 词英文 4:3 visualPrompt），三幕画面必须截然不同且忠实原作时代与场景，禁止文字水印与任何 XML/HTML 标签。
 只输出严格 JSON：
 {
   "title": "6-16字中文游戏名",
-  "characterName": "立绘对应的主要互动角色真实姓名（绝不能是玩家<user>）",
+  "characterName": "主要互动角色真实姓名或旁白",
   "characterRole": "4-12字角色身份",
   "worldSummary": "60-140字世界观",
-  "speechStyle": "20-50字口吻指南",
-  "objective": "15-36字当前目标",
-  "visualPrompt": "45-85词英文画面提示词（9:16竖屏，严格还原原作的时代背景、地域文化、核心地点与氛围，写明2D动漫/半写实插画画风与光线构图，绝不使用西式随机素材，禁止文字水印）",
-  "locations": [{"id":"loc-1","name":"地点名","description":"一句描写","atmosphere":"氛围","backdropPrompt":"30-55词英文9:16空镜场景背景提示词（2D anime semi-realistic background illustration，精确描绘该地点建筑/陈设/光线/时代感，严格无前景人物 NO people, NO characters, no text；每个地点的 backdropPrompt 必须描绘各自不同的场所，并与 visualPrompt 保持同一时代、同一画风）"}],
-  "stats": [{"id":"stat-1","label":"2-4字数值名","value":30,"min":0,"max":100}],
-  "choices": [{"id":"c1","label":"短选项1"},{"id":"c2","label":"短选项2"},{"id":"c3","label":"短选项3"}],
-${!raw.firstMes.trim() ? '  "openingNarration": "120-260字忠实于原设定的开场白（原设定无显式开场白时必填）",\n' : ''}  "comicIntro": [
-    {"title":"第一幕标题","caption":"基于原卡开场前半段的40-90字剧情交代","visualPrompt":"35-65词英文4:3场景分镜提示词：具体描绘第一幕发生的真实环境、人物年龄与姿态、道具、光线与情绪（2D anime semi-realistic illustration, cinematic wide shot, no text, no watermark）"},
-    {"title":"第二幕标题","caption":"基于原卡开场转折/相遇的40-90字剧情交代","visualPrompt":"35-65词英文4:3场景分镜提示词：与第一幕明显不同的第二幕真实场景与画面内容（2D anime semi-realistic illustration, no text, no watermark）"},
-    {"title":"第三幕标题","caption":"基于原卡开场当前局面的40-90字剧情交代","visualPrompt":"35-65词英文4:3场景分镜提示词：与前两幕明显不同的第三幕真实场景与氛围（2D anime semi-realistic illustration, no text, no watermark）"}
+  "speechStyle": "20-60字口吻与文风指南（尊重原作语感）",
+  "objective": "15-40字当前阶段目标",
+  "visualPrompt": "45-85词英文9:16主视觉提示词（2D anime semi-realistic illustration，忠实原作时代/地域/氛围，无文字水印）",
+  "locations": [{"id":"loc-1","name":"地点名","description":"一句描写","atmosphere":"氛围","backdropPrompt":"30-55词英文9:16空镜场景背景提示词（NO people, NO characters, no text）"}],
+  "stats": [{"id":"stat-1","label":"2-5字属性名","value":50,"min":0,"max":100,"unit":""}],
+  "timeSystem": {
+    "unit": "月|周|天|年|回合",
+    "initialLabel": "如 第1月 / 第1周·周一 / 1898年秋",
+    "stepLabel": "每回合推进方式",
+    "milestones": [{"at":"如 第12周 / 1900年夏","title":"节点名","effect":"触发的事件或考核"}]
+  },
+  "styleGuide": {
+    "tone": "原作核心文风与语感要求",
+    "minChars": 240,
+    "maxChars": 650,
+    "choiceCount": 5,
+    "allowCustomChoice": true,
+    "disableInventory": false,
+    "bannedElements": ["原作明确禁止的桥段或词"],
+    "specialSystems": ["特色系统1","特色系统2","特色系统3","特色系统4"]
+  },
+  "endings": [{"id":"end-1","title":"结局名","trigger":"触发条件","tone":"good|neutral|bad|legendary"}],
+  "initialInventory": [{"id":"inv-1","name":"初始信物/物品","description":"简述","qty":1}],
+  "initialState": {
+    "npcs": {"NPC名":"初始关系与好感"},
+    "currencies": {"资金/银钱":"初始额度"},
+    "hiddenStats": {"隐藏值名":0},
+    "todos": ["初始待办或悬念"],
+    "flags": {"阶段":"开局"}
+  },
+  "choices": [{"id":"c1","label":"具体选项1","hint":"风格/收益或风险短签"}],
+${!raw.firstMes.trim() ? '  "openingNarration": "150-320字忠实于原设定的开场白（原设定无显式开场白时必填）",\n' : ''}  "comicIntro": [
+    {"title":"第一幕标题","caption":"40-90字剧情交代","visualPrompt":"35-65词英文4:3场景分镜提示词（no text, no watermark）"},
+    {"title":"第二幕标题","caption":"40-90字剧情交代","visualPrompt":"35-65词英文4:3场景分镜提示词（no text, no watermark）"},
+    {"title":"第三幕标题","caption":"40-90字剧情交代","visualPrompt":"35-65词英文4:3场景分镜提示词（no text, no watermark）"}
   ]
 }`;
 
@@ -686,10 +717,10 @@ ${!raw.firstMes.trim() ? '  "openingNarration": "120-260字忠实于原设定的
               {
                 role: 'user',
                 content:
-                  '上一次返回的内容无法解析。请重新输出一个完整、合法的 JSON 对象，包含上述全部字段。适当缩短描述，确保 JSON 完整闭合。',
+                  '上一次返回的内容无法解析。请重新输出一个完整、合法的 JSON 对象，包含上述全部字段。适当精简每条描述字数，确保 JSON 完整闭合。',
               },
             ];
-      const content = await callChatCompletion(apiConfig, messages, 4000, true);
+      const content = await callChatCompletion(apiConfig, messages, 5500, true);
       parsed = parseJsonLoose(content);
       if (parsed) break;
     }
@@ -702,8 +733,6 @@ ${!raw.firstMes.trim() ? '  "openingNarration": "120-260字忠实于原设定的
             name: String(l.name || `场景 ${idx + 1}`),
             description: String(l.description || ''),
             atmosphere: String(l.atmosphere || ''),
-            // Never seed every location with one shared image: each location gets its own
-            // dedicated backdrop later (only locations[0] may carry the base fallback).
             backdropUrl: idx === 0 ? localBase.backdropUrl : '',
             backdropPrompt:
               typeof l.backdropPrompt === 'string' && l.backdropPrompt.trim().length >= 16
@@ -713,24 +742,147 @@ ${!raw.firstMes.trim() ? '  "openingNarration": "120-260字忠实于原设定的
           }))
         : localBase.locations;
 
+    // S1: Preserve ALL core stats up to 8 (never truncate to 4!)
     const stats =
       Array.isArray(parsed.stats) && parsed.stats.length >= 2
-        ? (parsed.stats as Array<Record<string, unknown>>).slice(0, 4).map((s, idx) => ({
-            id: String(s.id || `stat-${idx + 1}`),
-            label: String(s.label || `属性${idx + 1}`),
-            value: Number.isFinite(Number(s.value)) ? Number(s.value) : 30,
-            min: Number.isFinite(Number(s.min)) ? Number(s.min) : 0,
-            max: Number.isFinite(Number(s.max)) ? Number(s.max) : 100,
-          }))
+        ? (parsed.stats as Array<Record<string, unknown>>).slice(0, 8).map((s, idx) => {
+            const min = Number.isFinite(Number(s.min)) ? Number(s.min) : 0;
+            const rawMax = Number.isFinite(Number(s.max)) ? Number(s.max) : 100;
+            const rawVal = Number.isFinite(Number(s.value)) ? Number(s.value) : 50;
+            const max = Math.max(min + 1, rawMax, rawVal);
+            return {
+              id: String(s.id || `stat-${idx + 1}`),
+              label: String(s.label || `属性${idx + 1}`).trim(),
+              value: Math.max(min, Math.min(max, rawVal)),
+              min,
+              max,
+              ...(typeof s.unit === 'string' && s.unit.trim() ? { unit: s.unit.trim() } : {}),
+            };
+          })
         : localBase.stats;
 
+    // S2 / S6: Preserve up to 8 initial choices (e.g. 8 family backgrounds / 6 identities / 5 options)
     const choices =
       Array.isArray(parsed.choices) && parsed.choices.length >= 2
-        ? (parsed.choices as Array<Record<string, unknown>>).slice(0, 4).map((c, idx) => ({
+        ? (parsed.choices as Array<Record<string, unknown>>).slice(0, 8).map((c, idx) => ({
             id: String(c.id || `ch-${idx + 1}`),
-            label: String(c.label || `行动 ${idx + 1}`),
-          }))
+            label: String(c.label || `行动 ${idx + 1}`).trim(),
+            ...(typeof c.hint === 'string' && c.hint.trim() ? { hint: c.hint.trim() } : {}),
+          })).filter((c) => c.label.length > 0)
         : localBase.choices;
+
+    // S4: Structured timeSystem
+    const rawTime = parsed.timeSystem && typeof parsed.timeSystem === 'object'
+      ? (parsed.timeSystem as Record<string, unknown>)
+      : null;
+    const timeSystem = rawTime && typeof rawTime.initialLabel === 'string' && rawTime.initialLabel.trim()
+      ? {
+          unit: String(rawTime.unit || '回合').trim(),
+          initialLabel: rawTime.initialLabel.trim(),
+          ...(typeof rawTime.stepLabel === 'string' && rawTime.stepLabel.trim()
+            ? { stepLabel: rawTime.stepLabel.trim() }
+            : {}),
+          milestones: Array.isArray(rawTime.milestones)
+            ? (rawTime.milestones as Array<Record<string, unknown>>).slice(0, 8).map((m) => ({
+                at: String(m.at || '').trim(),
+                title: String(m.title || '').trim(),
+                ...(typeof m.effect === 'string' && m.effect.trim() ? { effect: m.effect.trim() } : {}),
+              })).filter((m) => m.at && m.title)
+            : [],
+        }
+      : undefined;
+
+    // S9: Structured styleGuide
+    const rawStyle = parsed.styleGuide && typeof parsed.styleGuide === 'object'
+      ? (parsed.styleGuide as Record<string, unknown>)
+      : null;
+    const styleGuide = rawStyle
+      ? {
+          tone: String(rawStyle.tone || parsed.speechStyle || localBase.speechStyle).trim(),
+          ...(Number.isFinite(Number(rawStyle.minChars)) && Number(rawStyle.minChars) >= 80
+            ? { minChars: Math.min(1200, Math.round(Number(rawStyle.minChars))) }
+            : {}),
+          ...(Number.isFinite(Number(rawStyle.maxChars)) && Number(rawStyle.maxChars) >= 160
+            ? { maxChars: Math.min(1800, Math.round(Number(rawStyle.maxChars))) }
+            : {}),
+          ...(Number.isFinite(Number(rawStyle.choiceCount))
+            ? { choiceCount: Math.max(3, Math.min(8, Math.round(Number(rawStyle.choiceCount)))) }
+            : {}),
+          allowCustomChoice: rawStyle.allowCustomChoice !== false,
+          disableInventory: rawStyle.disableInventory === true,
+          bannedElements: Array.isArray(rawStyle.bannedElements)
+            ? (rawStyle.bannedElements as unknown[]).map((x) => String(x || '').trim()).filter(Boolean).slice(0, 10)
+            : [],
+          specialSystems: Array.isArray(rawStyle.specialSystems)
+            ? (rawStyle.specialSystems as unknown[]).map((x) => String(x || '').trim()).filter(Boolean).slice(0, 10)
+            : [],
+        }
+      : undefined;
+
+    // S5: Structured endings
+    const endings = Array.isArray(parsed.endings)
+      ? (parsed.endings as Array<Record<string, unknown>>).slice(0, 10).map((e, idx) => ({
+          id: String(e.id || `end-${idx + 1}`),
+          title: String(e.title || `结局 ${idx + 1}`).trim(),
+          trigger: String(e.trigger || '').trim(),
+          tone: (['good', 'neutral', 'bad', 'legendary'].includes(String(e.tone || ''))
+            ? String(e.tone)
+            : 'good') as 'good' | 'neutral' | 'bad' | 'legendary',
+        })).filter((e) => e.title && e.trigger)
+      : [];
+
+    // S8: Inventory respecting disableInventory & initialInventory
+    const parsedInitialInv = Array.isArray(parsed.initialInventory)
+      ? (parsed.initialInventory as Array<Record<string, unknown>>).slice(0, 10).map((it, idx) => ({
+          id: String(it.id || `inv-${idx + 1}`),
+          name: String(it.name || '').trim(),
+          description: String(it.description || '').trim(),
+          qty: Number.isFinite(Number(it.qty)) && Number(it.qty) > 0 ? Math.round(Number(it.qty)) : 1,
+        })).filter((it) => it.name)
+      : [];
+    const inventory = styleGuide?.disableInventory
+      ? []
+      : parsedInitialInv.length > 0
+        ? parsedInitialInv
+        : localBase.inventory;
+
+    // S3: Initial persistent state
+    const rawInitState = parsed.initialState && typeof parsed.initialState === 'object'
+      ? (parsed.initialState as Record<string, unknown>)
+      : null;
+    const toStrRecord = (v: unknown): Record<string, string> => {
+      if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
+      const out: Record<string, string> = {};
+      for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+        const ks = k.trim();
+        const vs = String(val ?? '').trim();
+        if (ks && vs) out[ks] = vs;
+      }
+      return out;
+    };
+    const toNumRecord = (v: unknown): Record<string, number> => {
+      if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
+      const out: Record<string, number> = {};
+      for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+        const ks = k.trim();
+        const n = Number(val);
+        if (ks && Number.isFinite(n)) out[ks] = n;
+      }
+      return out;
+    };
+    const persistentState = rawInitState
+      ? {
+          memorySummary: '',
+          npcs: toStrRecord(rawInitState.npcs),
+          currencies: toStrRecord(rawInitState.currencies),
+          hiddenStats: toNumRecord(rawInitState.hiddenStats),
+          todos: Array.isArray(rawInitState.todos)
+            ? (rawInitState.todos as unknown[]).map((x) => String(x || '').trim()).filter(Boolean).slice(0, 12)
+            : [],
+          usedEvents: [],
+          flags: toStrRecord(rawInitState.flags),
+        }
+      : { memorySummary: '', npcs: {}, currencies: {}, hiddenStats: {}, todos: [], usedEvents: [], flags: {} };
 
     const rawAiName = typeof parsed.characterName === 'string'
       ? (raw.sourceKind === 'prompt' ? cleanPromptTitle(parsed.characterName) : parsed.characterName.trim())
@@ -745,8 +897,6 @@ ${!raw.firstMes.trim() ? '  "openingNarration": "120-260字忠实于原设定的
           : raw.sourceKind === 'prompt'
             ? '旁白'
             : localBase.characterName;
-    // The original first_mes is always kept verbatim. DeepSeek may only write an
-    // opening when the imported card / prompt has no first_mes at all.
     const hasOriginalOpening = Boolean(raw.firstMes && raw.firstMes.trim());
     let aiNarration = typeof parsed.openingNarration === 'string' ? parsed.openingNarration.trim() : '';
     if (raw.sourceKind === 'prompt' && aiNarration.length < 24) {
@@ -803,12 +953,19 @@ ${!raw.firstMes.trim() ? '  "openingNarration": "120-260字忠实于原设定的
       cast: localBase.cast.map((m, i) =>
         i === 0 ? { ...m, name: characterName, role: String(parsed.characterRole || m.role) } : m
       ),
-      worldSummary: localBase.worldSummary,
+      worldSummary: String(parsed.worldSummary || localBase.worldSummary),
       speechStyle: String(parsed.speechStyle || localBase.speechStyle),
       objective: String(parsed.objective || localBase.objective),
+      timeLabel: timeSystem?.initialLabel || localBase.timeLabel,
+      ...(timeSystem ? { timeSystem } : {}),
+      ...(styleGuide ? { styleGuide } : {}),
+      ...(endings.length > 0 ? { endings } : {}),
+      persistentState,
+      activeEnding: null,
       currentLocationId: locations[0].id,
       locations,
       stats,
+      inventory,
       currentNarration: openingNarration,
       currentSpeaker: characterName,
       currentSpeech: openingSpeech,

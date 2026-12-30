@@ -1154,3 +1154,114 @@
   color: rgba(255, 242, 220, 0.78);
   max-width: 90%;
 }
+
+/* Compact time progression pill in top bar */
+.play-time-pill {
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(255, 249, 237, 0.14);
+  border: 1px solid rgba(255, 249, 237, 0.2);
+  color: rgba(255, 249, 237, 0.92);
+  white-space: nowrap;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.play-choice-hint {
+  display: inline-block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: rgba(41, 40, 36, 0.65);
+}
+
+.play-row-custom {
+  border-top: 1px dashed rgba(41, 40, 36, 0.18);
+  margin-top: 4px;
+}
+
+.play-state-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.play-state-pill {
+  font-size: 12px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(41, 40, 36, 0.08);
+  color: var(--ink);
+}
+
+/* Ending Recap Overlay */
+.play-ending-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(12, 12, 16, 0.78);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.play-ending-card {
+  width: min(100%, 440px);
+  max-height: 86dvh;
+  overflow-y: auto;
+  background: #f8f6ef;
+  color: #292824;
+  border-radius: 18px;
+  padding: 24px 22px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+}
+
+.play-ending-kicker {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #9a6523;
+  margin-bottom: 6px;
+}
+
+.play-ending-title {
+  font-family: var(--serif);
+  font-size: 24px;
+  margin: 0 0 8px;
+  color: #1e1d19;
+}
+
+.play-ending-rank {
+  display: inline-block;
+  font-size: 12px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(237, 139, 44, 0.16);
+  color: #9a5210;
+  margin-bottom: 12px;
+}
+
+.play-ending-epilogue {
+  font-family: var(--serif);
+  font-size: 15px;
+  line-height: 1.75;
+  margin: 0 0 16px;
+  white-space: pre-wrap;
+}
+
+.play-ending-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 18px;
+}
+
+.play-ending-actions {
+  display: flex;
+  gap: 10px;
+}

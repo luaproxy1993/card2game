@@ -83,6 +83,7 @@ export const PlayView: React.FC<Props> = ({
   onOpenApi,
 }) => {
   const [overlay, setOverlay] = useState<OverlayKind>(null);
+  const [endingDismissedTurn, setEndingDismissedTurn] = useState<number | null>(null);
   const [menuSub, setMenuSub] = useState<MenuSubView>('home');
   const [inputText, setInputText] = useState('');
   const [isComposing, setIsComposing] = useState(false);
@@ -606,6 +607,9 @@ export const PlayView: React.FC<Props> = ({
                 fill="#ED8B2C"
               />
             </svg>
+            {game.timeLabel && game.timeLabel !== '第 0 回合' && (
+              <span className="play-time-pill">{game.timeLabel}</span>
+            )}
           </div>
 
           <button
@@ -717,11 +721,26 @@ export const PlayView: React.FC<Props> = ({
                     >
                       <span className="play-row-text">
                         <span>{c.label}</span>
+                        {c.hint && <small className="play-choice-hint">{c.hint}</small>}
                         {c.hint && <small>{c.hint}</small>}
                       </span>
                       <ChevronRight size={18} className="play-row-arrow" />
                     </button>
                   ))
+                )}
+                {game.styleGuide?.allowCustomChoice !== false && (
+                  <button
+                    type="button"
+                    className="play-row play-row-custom"
+                    disabled={busy}
+                    onClick={() => setOverlay('reply')}
+                  >
+                    <span className="play-row-text">
+                      <span>自定义行动 / 自由回复…</span>
+                      <small>按你自己的想法决定下一步</small>
+                    </span>
+                    <ChevronRight size={18} className="play-row-arrow" />
+                  </button>
                 )}
               </div>
             </div>
@@ -1197,7 +1216,71 @@ export const PlayView: React.FC<Props> = ({
                       );
                     })}
 
-                    {game.inventory.length > 0 && (
+                    {game.persistentState?.currencies && Object.keys(game.persistentState.currencies).length > 0 && (
+                      <div className="play-inv-section">
+                        <div className="play-theme-label">账簿与资金</div>
+                        <div className="play-state-pills">
+                          {Object.entries(game.persistentState.currencies).map(([k, v]) => (
+                            <span key={k} className="play-state-pill">
+                              {k}：{v}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {game.persistentState?.hiddenStats && Object.keys(game.persistentState.hiddenStats).length > 0 && (
+                      <div className="play-inv-section">
+                        <div className="play-theme-label">隐藏指标</div>
+                        <div className="play-state-pills">
+                          {Object.entries(game.persistentState.hiddenStats).map(([k, v]) => (
+                            <span key={k} className="play-state-pill">
+                              {k}：{v}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {game.persistentState?.flags && Object.keys(game.persistentState.flags).length > 0 && (
+                      <div className="play-inv-section">
+                        <div className="play-theme-label">身份与阶段</div>
+                        <div className="play-state-pills">
+                          {Object.entries(game.persistentState.flags).map(([k, v]) => (
+                            <span key={k} className="play-state-pill">
+                              {k}：{v}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {game.persistentState?.npcs && Object.keys(game.persistentState.npcs).length > 0 && (
+                      <div className="play-inv-section">
+                        <div className="play-theme-label">人物关系</div>
+                        {Object.entries(game.persistentState.npcs).map(([k, v]) => (
+                          <div className="play-inv-item" key={k}>
+                            <div className="play-meter-top">
+                              <strong>{k}</strong>
+                              <span>{v}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {game.persistentState?.todos && game.persistentState.todos.length > 0 && (
+                      <div className="play-inv-section">
+                        <div className="play-theme-label">未结待办与悬念</div>
+                        {game.persistentState.todos.map((t, idx) => (
+                          <div className="play-inv-item" key={idx}>
+                            <small>• {t}</small>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {!game.styleGuide?.disableInventory && game.inventory.length > 0 && (
                       <div className="play-inv-section">
                         <div className="play-theme-label">随身物品</div>
                         {game.inventory.map((it) => (
@@ -1329,6 +1412,50 @@ export const PlayView: React.FC<Props> = ({
             </div>
           );
         })()}
+
+        {/* Structured Multi-Ending Recap Card */}
+        {game.activeEnding && endingDismissedTurn !== game.activeEnding.reachedAtTurn && (
+          <div className="play-ending-overlay" role="dialog" aria-modal="true" aria-label="结局结算">
+            <div className="play-ending-card">
+              <div className="play-ending-kicker">
+                ENDING · {game.activeEnding.timeLabel || game.timeLabel} · 第 {game.activeEnding.reachedAtTurn} 回合
+              </div>
+              <h2 className="play-ending-title">{game.activeEnding.title}</h2>
+              {game.activeEnding.rank && (
+                <div className="play-ending-rank">评定：{game.activeEnding.rank}</div>
+              )}
+              <p className="play-ending-epilogue">{game.activeEnding.epilogue}</p>
+              <div className="play-ending-stats">
+                {game.stats.map((s) => (
+                  <span key={s.id} className="play-state-pill">
+                    {s.label} {s.value}{s.unit || ''}
+                  </span>
+                ))}
+              </div>
+              <div className="play-ending-actions">
+                {onResetProgress && (
+                  <button
+                    type="button"
+                    className="play-comic-next"
+                    onClick={() => {
+                      setEndingDismissedTurn(null);
+                      onResetProgress();
+                    }}
+                  >
+                    重新开局
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="play-comic-skip"
+                  onClick={() => setEndingDismissedTurn(game.activeEnding?.reachedAtTurn ?? game.turn)}
+                >
+                  继续自由探索
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 </div>
   );
 };

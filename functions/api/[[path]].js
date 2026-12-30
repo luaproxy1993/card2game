@@ -1067,7 +1067,7 @@ export async function onRequest(context) {
     }
     const attr = extractAttribution(request, payload);
     const model = ALLOWED_MODELS.has(payload.model) ? payload.model : 'deepseek-chat';
-    const maxTokens = Math.min(Math.max(128, Number(payload.max_tokens) || 900), 4000);
+    const maxTokens = Math.min(Math.max(128, Number(payload.max_tokens) || 900), 6000);
     let messages = Array.isArray(payload.messages) ? payload.messages.slice(-16) : [];
     if (messages.length === 0) {
       return jsonResponse({ error: 'messages is required' }, 400);
