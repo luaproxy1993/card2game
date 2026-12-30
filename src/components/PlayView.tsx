@@ -443,7 +443,7 @@ export const PlayView: React.FC<Props> = ({
           aria-label="横拖角色或按左右键看景"
         />
 
-        {/* Layer 3: Canonical Doki Mobile UI reading gradient */}
+        {/* Layer 3: Canonical Card2Game Mobile Stage UI reading gradient */}
         <div className="play-scrim" aria-hidden="true" />
 
         {/* Layer 4a: Minimal 3-item Top Bar (Back · Short Location + Star · Menu) */}

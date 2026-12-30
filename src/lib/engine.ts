@@ -337,6 +337,8 @@ export async function requestPixverseVisual(
       prompt: `Atmospheric editorial scene: ${game.characterName} in ${loc.name}, ${loc.atmosphere}. Subtle gentle breathing, natural lighting.`,
       aspect_ratio: '16:9',
       duration: 5,
+      source: 'web',
+      gameId: game.id || '',
     }),
   });
   await inspectSponsorResponse(resp);

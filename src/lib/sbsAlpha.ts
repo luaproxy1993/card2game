@@ -174,7 +174,7 @@ export function frameBustElements(
   let imgH = (BUST_FILL * sh) / contentH;
   let imgW = imgH * m.aspect;
 
-  // Allow shoulders/cloaks to breathe slightly (up to 1.18 * sw) like DokiWorlds-Mobile-Pan
+  // Allow shoulders/cloaks to breathe slightly (up to 1.18 * sw) for mobile stage pan layout
   const figFrac = Math.max(0.05, m.right - m.left);
   const maxFig = sw * 1.18;
   if (figFrac * imgW > maxFig) {
@@ -201,7 +201,7 @@ export function frameBustElements(
   }
 
   // Anchor top of head around 10% H (just below the 3-item top bar + star),
-  // matching DokiWorlds-Mobile-Pan (#actor top: 9%, height: 99%).
+  // matching the mobile stage pan layout (#actor top: 9%, height: 99%).
   const headTarget = sh * 0.1;
   let top = headTarget - m.top * imgH;
   // Never let the bottom edge of the torso float above the 64% gradient line

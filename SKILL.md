@@ -1,13 +1,15 @@
 ---
 name: card2game
-description: 把用户给的任意素材（角色卡、小说片段、设定、图片、照片）编译成 Card2Game 可玩的 GamePackage JSON，按示范作品标准写自然口语中文、配置 SBS 透明角色循环与可选 3DGS 场景引用，并推送到 card2game.pages.dev 或导出 .c2g.json。
+description: 独立运行的 Card2Game 创作规范：把角色卡、小说片段、设定、图片或照片编译成可玩的 GamePackage JSON，默认通过 card2game.pages.dev 的 PixVerse 免费赞助代理生成动态素材（带渠道/作品归因与 BYOK/静态回退），并一键发布到 https://card2game.pages.dev/ 短链或导出 .c2g.json。
 ---
 
-# Card2Game · CodeAgent 制作规范
+# Card2Game · 独立 CodeAgent / Red Skill 制作规范
 
 适用对象：Claude Code、Codex、Cursor、Grok CLI 等本地 CodeAgent。
-目标：用户丢进来什么素材，都尽量做成和示范游戏同一水准的可玩作品：完整的 AI 角色 AVG 对话、动态角色立绘、可选 3DGS 场景。
-成本：全部生成都用用户自己电脑上的模型与素材额度，不消耗 Card2Game 网站的体验额度。
+完全独立运行在 `https://card2game.pages.dev/`，**免登录、不依赖任何外部游戏平台**。
+
+- **PixVerse 动态素材免费额度**：通过 `scripts/gen-pixverse.mjs` 默认走 `https://card2game.pages.dev/api/pixverse` 赞助代理（每位创作者 $5 免费真实计费额度，自动按 `--source` 与 `--game` 记录渠道与作品归因）。
+- **优雅回退**：当免费额度用完（HTTP `402`）或触发全站每日安全上限（HTTP `503`）时，若本机设置了 `PIXVERSE_API_KEY` 会自动回退 BYOK；若无 Key，加 `--allow-static-fallback` 可直接回退静态 WebP 立绘/底图，不中断构建。
 
 ## 1. 工作流程
 
@@ -17,19 +19,35 @@ description: 把用户给的任意素材（角色卡、小说片段、设定、�
    - `adventure`：探索解谜（多地点、物品、线索）
    - `raising`：养成日程（数值成长、日程推进）
 3. **写 GamePackage**：按第 2 节结构输出 `game.json`。
-4. **做资产（可选但推荐）**：
+4. **生成视觉与动态资产（可选但推荐）**：
    - 角色立绘：半身或全身，干净背景，导出 WebP。
-   - 角色动态循环：左右并排的 SBS 视频（左半边 RGB，右半边 alpha 蒙版），写到 `cast[].idleLoopUrl`，并设 `idleKind: "sbs"`。动作要小、符合人设：轻微呼吸、偶尔眨眼、很淡的笑意；不要大幅转身或夸张表情。
-   - 场景：静态底图 `backdropUrl`，可选场景循环 `locations[].idleLoopUrl`。
-   - 3DGS：播放器已正式支持实时 WebGL2 3DGS 空间渲染（支持 `.spz` / `.splat` / `.ply`，无需 COOP/COEP）。如果用户提供了场景照片或视频，且本机可重建为紧凑的 `.spz` / `.splat` / `.ply`（建议 <= 3–5 MB），把可访问 URL 写到 `locations[].splatUrl`，播放时会自动在透明角色立绘后方渲染可拖动环顾的 3D 空间，并在加载期间或低配设备上平滑回退 2D 底图；没有就不要编造。
+   - **PixVerse 动态循环（赞助代理优先）**：
+     ```bash
+     # 图生视频（i2v，推荐用锁定的静态立绘或场景图起手）
+     node scripts/gen-pixverse.mjs \
+       --image portrait.webp \
+       --prompt "Subtle gentle breathing, occasional calm blink, soft warm rim light" \
+       --source red-skill --game my-game-001 \
+       --allow-static-fallback --out idle_raw.mp4
+
+     # 文生视频（t2v，用于场景氛围循环）
+     node scripts/gen-pixverse.mjs \
+       --prompt "Rainy piano room at night, warm lamp reflection on wet window, subtle loop" \
+       --aspect 16:9 --duration 5 --source red-skill --game my-game-001 \
+       --allow-static-fallback --out loop_piano_room.mp4
+     ```
+   - 透明角色待机循环：做成左右并排的 SBS 视频（左 RGB，右 alpha 蒙版），写到 `cast[].idleLoopUrl` 并设 `idleKind: "sbs"`。动作要小、符合人设：轻微呼吸、偶尔眨眼、很淡的笑意；不要大幅转身或夸张表情。
+   - 3DGS 空间场景：播放器已内置 WebGL2 3DGS 渲染（支持 `.spz` / `.splat` / `.ply`，无需 COOP/COEP）。如有紧凑重建文件（建议 <= 3–5 MB），写到 `locations[].splatUrl`，低配设备会自动回退 2D 底图；没有就不要编造。
 5. **自检**：`node scripts/push-game.mjs game.json --check`
-6. **交付**（二选一）：
-   - 推送拿短链：`node scripts/push-game.mjs game.json`，保存输出的 `id` 与 `editToken`。
-   - 本地文件：把 `game.json` 交给用户，在网站「我的作品 → 导入存档」导入；也可以打包成 `.c2g.json`：
+6. **独立发布**（二选一）：
+   - 推送拿短链：`node scripts/push-game.mjs game.json`，直接获得 `https://card2game.pages.dev/?g=<id>` 游玩链接与 `editToken`。
+   - 本地文件：把 `game.json` 或 `.c2g.json` 交给用户，在网站「我的作品 → 导入存档」打开：
      ```json
      { "format": "card2game-save-v1", "version": 1, "exportedAt": "2026-01-01T00:00:00.000Z", "game": { } }
      ```
-7. **迭代**：`node scripts/push-game.mjs game.json --id <id> --token <editToken>` 原地更新同一个链接。
+7. **迭代 / 清理**：
+   - 原地更新：`node scripts/push-game.mjs game.json --id <id> --token <editToken>`
+   - 删除作品：`node scripts/push-game.mjs --delete --id <id> --token <editToken>`
 
 ## 2. GamePackage 结构
 
@@ -66,7 +84,6 @@ description: 把用户给的任意素材（角色卡、小说片段、设定、�
   "turn": 0,
   "timeLabel": "晚上九点",
   "objective": "弄清楚琴房里多出来的那把伞是谁的",
-  "currentLocationId": "piano_room",
   "locations": [
     {
       "id": "piano_room",
@@ -100,7 +117,7 @@ description: 把用户给的任意素材（角色卡、小说片段、设定、�
 
 - 必填：`title`、`characterName`、`locations`（至少 1 个，建议 2-4 个）。
 - `hudTheme`：`obsidian_gold` · `parchment_ink` · `daylight_glass` · `slate_dossier` · `astral_velvet` · `neon_noir` · `crimson_court` · `market_amber`。
-- 图片和视频请用 https URL，或相对路径。整个包必须小于 1.5 MB，不要内嵌大体积 base64。
+- 图片和视频请用 https URL，或相对路径。整个 JSON 包必须小于 1.5 MB，不要内嵌大体积 base64。
 - `splatUrl` 是可选的 3DGS 场景地址（支持 `.spz` / `.splat` / `.ply`），播放器已实时支持渲染并在 `☰` 菜单提供开关。
 
 ## 3. 中文文案硬性规范
@@ -115,19 +132,26 @@ description: 把用户给的任意素材（角色卡、小说片段、设定、�
 
 - [ ] 标题、角色、场景都来自用户素材，没有替换成无关模板。
 - [ ] 至少 2 个开场选项，开场旁白与台词符合第 3 节。
-- [ ] 每个主要角色有立绘；有条件时配 SBS 动态循环，动作克制。
+- [ ] 每个主要角色有立绘；优先用 `gen-pixverse.mjs` 补齐克制的动态循环（额度用尽时平滑回退静态立绘）。
 - [ ] 每个场景有底图；用户给了场景照片且能重建时，附 3DGS 引用。
 - [ ] `systemPrompt` 写清人物关系、说话方式、数值变化规则。
 - [ ] `node scripts/push-game.mjs game.json --check` 通过。
-- [ ] 推送后打开 Play 链接实际玩一回合，确认台词自然、图片能加载。
+- [ ] 推送后打开 `https://card2game.pages.dev/?g=<id>` 实际玩一回合，确认台词自然、图片能加载。
 
-## 5. 推送脚本
+## 5. CLI 速查（零依赖，Node 18+）
 
 ```bash
-node scripts/push-game.mjs game.json                 # 新建，返回 id、editToken、Play 链接
-node scripts/push-game.mjs game.json --check         # 只校验
-node scripts/push-game.mjs game.json --id ID --token TOKEN   # 原地更新
-node scripts/push-game.mjs save.c2g.json             # 也接受 .c2g.json 轻存档
+# PixVerse 动态素材（默认走 card2game.pages.dev 赞助代理，自动归因）
+node scripts/gen-pixverse.mjs --prompt "..." --source cli --game my-game --out loop.mp4
+node scripts/gen-pixverse.mjs --image bust.webp --prompt "..." --source red-skill --game my-game --out idle.mp4
+node scripts/gen-pixverse.mjs --usage                 # 查看当前访客剩余免费额度
+node scripts/gen-pixverse.mjs --stats                 # 查看各渠道/作品归因统计
+
+# 发布与管理短链
+node scripts/push-game.mjs game.json                  # 新建，返回 id、editToken、Play 链接
+node scripts/push-game.mjs game.json --check          # 只校验
+node scripts/push-game.mjs game.json --id ID --token TOKEN     # 原地更新
+node scripts/push-game.mjs --delete --id ID --token TOKEN      # 删除短链
 ```
 
-默认推送到 `https://card2game.pages.dev`，可用 `--base` 改地址。脚本零依赖，需要 Node 18+。
+默认地址为 `https://card2game.pages.dev`，均可用 `--base` 覆盖。

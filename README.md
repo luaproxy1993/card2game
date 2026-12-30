@@ -1,30 +1,47 @@
-# Card2Game · 角色卡 & 文游指令一键变可玩网页游戏
+# Card2Game · 把角色卡与文游一键变成可玩游戏
 
-把你手里的 **SillyTavern PNG/JSON 角色卡** 或任意 **文游指令 / 世界观设定** 拖进网页，一键编译成带场景、立绘、HUD 数值、多槽位存档的完整互动游戏——**在线玩、自己改、任意存档、还能一键导出单文件 HTML 离线发给朋友**。
+独立运行在 Cloudflare Pages 的轻量互动游戏创作器、播放器与 CodeAgent CLI。免登录、不依赖任何外部平台，打开即可玩或推送成在线短链。
 
-- **在线体验（GitHub Pages）**：[https://luaproxy1993.github.io/card2game/](https://luaproxy1993.github.io/card2game/)
-- **零门槛试玩**：内置 3 张免 API Key 示范卡（《银杉书斋的傲娇学姐》《雨夜末班车：七号站台》《豪门暗涌：七日继承战》），点开就能玩。
+- **主站（Cloudflare Pages，含免费赞助代理与短链托管）**：[https://card2game.pages.dev/](https://card2game.pages.dev/)
+- **静态镜像（GitHub Pages）**：[https://luaproxy1993.github.io/card2game/](https://luaproxy1993.github.io/card2game/)
+- **CodeAgent / Red Skill 规范**：见 [`SKILL.md`](./SKILL.md)
 
 ## 核心特性
 
 - **真·PNG/JSON 角色卡解析**：纯前端二进制读取 PNG `tEXt` / `iTXt`（`chara` / `ccv3`，兼容 V1/V2/V3），自动提取角色设定、世界书与立绘图片。
-- **三种玩法壳 × 四套编辑级视觉主题**：`剧场陪伴` / `探索冒险` / `数值养成` × `英伦书斋` / `暗夜剧场` / `霓虹雨夜` / `素雅纸墨`，适配手机竖屏（Android Chrome）与桌面端。
-- **自然口语中文规范**：内置编译器与导演系统提示词强制区分画面旁白与自然口语台词，杜绝“播报环境/舞台说明式”AI 腔。
-- **在线可视化“自己改”**：随时修改标题、立绘、主题、台词、数值、可切换地点、背包物品与 AI 导演提示词，即时生效。
-- **多槽位存档 & JSON 备份**：本地多槽位保存/覆盖/读取，支持整局导出与导入 `.json`。
-- **一键导出独立单文件 `.html` + 分享链接**：生成自包含的单文件 HTML（内嵌立绘与玩家端），发给朋友双击离线就能玩；也支持 `#c2g=...` 压缩直达链接。
-- **作者请客 / 自带 Key / 离线模式三合一**：支持 DeepSeek、硅基流动等 OpenAI 兼容接口；仓库自带 `worker/` 安全代理，支持按需触发 PixVerse 动态画面。
+- **三种玩法壳 × 多套编辑级视觉主题**：`剧场陪伴` / `探索冒险` / `数值养成`，适配手机竖屏（Android Chrome）与桌面端，支持透明 SBS 角色循环与 WebGL2 3DGS 空间场景（`.splat` / `.spz` / `.ply`）。
+- **自然口语中文规范**：内置编译器与导演提示词区分画面旁白与自然口语台词，杜绝舞台说明式 AI 腔。
+- **独立在线短链 + 本地轻存档**：通过 Cloudflare Pages Functions + KV 发布 `https://card2game.pages.dev/?g=<id>` 短链，支持原地更新与 `.c2g.json` 轻存档。
+- **作者请客赞助代理 + 归因统计**：内置 DeepSeek（¥5/访客）与 PixVerse（$5/访客）真实用量账本与全站每日安全上限，按渠道（`cli` / `red-skill` / `web`）与作品 ID 自动记录归因；额度用尽可平滑回退自带 Key（BYOK）或静态素材。
 
-## 本地运行
+## 独立 CLI 用法（零依赖，Node 18+）
+
+```bash
+# 1. 用赞助代理生成 PixVerse 动态素材（支持 t2v / i2v，自动归因）
+node scripts/gen-pixverse.mjs --prompt "Rainy piano room at night, gentle loop" --source cli --game demo-01 --out loop.mp4
+node scripts/gen-pixverse.mjs --image bust.webp --prompt "Subtle gentle breathing and blink" --source red-skill --game demo-01 --out idle.mp4
+
+# 查看剩余免费额度与渠道/作品归因统计
+node scripts/gen-pixverse.mjs --usage
+node scripts/gen-pixverse.mjs --stats
+
+# 2. 校验并发布到 https://card2game.pages.dev/
+node scripts/push-game.mjs game.json --check
+node scripts/push-game.mjs game.json
+node scripts/push-game.mjs game.json --id <id> --token <editToken>
+node scripts/push-game.mjs --delete --id <id> --token <editToken>
+```
+
+## 本地开发与部署
 
 ```bash
 npm install
 npm run dev
+npm run build
+npx wrangler pages deploy dist --project-name card2game
 ```
 
-## 开启「作者请客」（Cloudflare Worker 安全代理）
-
-详见 [`worker/README.md`](./worker/README.md) 三步部署指南，API Key 仅保存在 Cloudflare Secrets，绝不进入前端代码或 Git 仓库。
+服务端代理位于 `functions/api/[[path]].js`，API Key 仅保存在 Cloudflare Pages Secrets，绝不进入前端代码或 Git 仓库。
 
 ## License
 

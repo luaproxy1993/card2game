@@ -1,4 +1,4 @@
-/* Canonical Doki Worlds Mobile UI (handoff-spec-v1.0.md + DokiWorlds-Mobile-Pan.html) */
+/* Canonical Card2Game Mobile Stage UI */
 .play-outer {
   --paper: #f8f6ef;
   --ink: #292824;
@@ -140,7 +140,7 @@
   outline-offset: -3px;
 }
 
-/* Layer 3: Canonical Doki Mobile UI reading gradient (never darkens upper character face) */
+/* Layer 3: Canonical Card2Game Mobile Stage UI reading gradient (never darkens upper character face) */
 .play-scrim {
   position: absolute;
   inset: 0;
@@ -811,7 +811,7 @@
   border-color: var(--ink);
 }
 
-/* Short viewport / soft keyboard open (matches DokiWorlds-Mobile-Pan.html) */
+/* Short viewport / soft keyboard open */
 @media (max-height: 570px) {
   .play-article {
     top: 47%;

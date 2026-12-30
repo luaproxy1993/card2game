@@ -1,4 +1,4 @@
-// SDW-1828 Drag-to-Pan Parallax — ported faithfully from DokiWorlds-Mobile-Pan (pan.js)
+// Drag-to-Pan Parallax for Card2Game mobile stage
 // Extended to harmonize 3DGS constrained camera orbit (yaw/pitch) with foreground actor parallax.
 const views = new Map<string, number>();
 const clamp = (x: number, limit: number) => Math.max(-limit, Math.min(limit, x));

@@ -4,6 +4,7 @@
  *
  *   node scripts/push-game.mjs game.json
  *   node scripts/push-game.mjs game.json --id <id> --token <editToken>
+ *   node scripts/push-game.mjs --delete --id <id> --token <editToken>
  *   node scripts/push-game.mjs game.json --check          # validate only
  *   node scripts/push-game.mjs game.json --base https://card2game.pages.dev
  *
@@ -18,12 +19,13 @@ const SHELLS = new Set(['theater', 'adventure', 'raising']);
 function usage(code = 0) {
   console.log(`Usage:
   node scripts/push-game.mjs <game.json> [--base URL] [--check]
-  node scripts/push-game.mjs <game.json> --id <id> --token <editToken> [--base URL]`);
+  node scripts/push-game.mjs <game.json> --id <id> --token <editToken> [--base URL]
+  node scripts/push-game.mjs --delete --id <id> --token <editToken> [--base URL]`);
   process.exit(code);
 }
 
 function parseArgs(argv) {
-  const args = { file: null, id: null, token: null, base: DEFAULT_BASE, check: false };
+  const args = { file: null, id: null, token: null, base: DEFAULT_BASE, check: false, del: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--help' || a === '-h') usage(0);
@@ -31,6 +33,7 @@ function parseArgs(argv) {
     else if (a === '--token') args.token = argv[++i];
     else if (a === '--base') args.base = argv[++i];
     else if (a === '--check') args.check = true;
+    else if (a === '--delete') args.del = true;
     else if (!a.startsWith('--') && !args.file) args.file = a;
     else {
       console.error(`Unknown argument: ${a}`);
@@ -120,6 +123,24 @@ function normalize(game) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  const base = String(args.base || DEFAULT_BASE).replace(/\/+$/, '');
+  if (args.del) {
+    if (!(args.id && args.token)) {
+      console.error('error: --delete requires both --id and --token');
+      process.exit(1);
+    }
+    const resp = await fetch(`${base}/api/games/${encodeURIComponent(args.id)}`, {
+      method: 'DELETE',
+      headers: { 'X-Edit-Token': args.token },
+    });
+    const text = await resp.text();
+    if (!resp.ok) {
+      console.error(`error: server returned ${resp.status}: ${text.slice(0, 200)}`);
+      process.exit(1);
+    }
+    console.log(`✓ deleted ${args.id}`);
+    return;
+  }
   if (!args.file) usage(1);
   let raw;
   try {
@@ -144,7 +165,6 @@ async function main() {
   console.log(`✓ valid GamePackage "${game.title}" (${(bytes / 1024).toFixed(1)} KB)`);
   if (args.check) return;
 
-  const base = String(args.base || DEFAULT_BASE).replace(/\/+$/, '');
   const updating = Boolean(args.id || args.token);
   if (updating && !(args.id && args.token)) {
     console.error('error: updating requires both --id and --token');
