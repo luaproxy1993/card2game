@@ -903,10 +903,12 @@
 
 .play-comic-media {
   position: relative;
+  flex: 0 0 auto;
   width: 100%;
+  min-height: 220px;
   aspect-ratio: 4 / 3;
   max-height: 46dvh;
-  background: #0b0c10;
+  background: #14161e;
   overflow: hidden;
 }
 

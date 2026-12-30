@@ -1212,11 +1212,17 @@ export const PlayView: React.FC<Props> = ({
             <div className="play-comic-overlay" role="dialog" aria-modal="true" aria-label="三幕式开场漫画">
               <div className="play-comic-card">
                 <div className="play-comic-media">
-                  {panel.image && (
+                  {(panel.image || bustUrl || game.portraitUrl || game.coverUrl || bgUrl) && (
                     <img
                       className={`play-comic-img framing-${panel.framing || 'mid'}`}
-                      src={panel.image}
+                      src={panel.image || bustUrl || game.portraitUrl || game.coverUrl || bgUrl}
                       alt={panel.title}
+                      onError={(e) => {
+                        const fallback = bustUrl || game.portraitUrl || game.coverUrl || bgUrl;
+                        if (fallback && e.currentTarget.src !== fallback) {
+                          e.currentTarget.src = fallback;
+                        }
+                      }}
                     />
                   )}
                   <span className="play-comic-act-pill">

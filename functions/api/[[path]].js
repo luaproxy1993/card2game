@@ -405,11 +405,20 @@ function decodeBase64Image(input) {
   const mime = dataUrlMatch ? dataUrlMatch[1].toLowerCase() : 'image/png';
   const b64 = dataUrlMatch ? dataUrlMatch[2] : str;
   const binary = atob(b64);
+  if (binary.length < 512) {
+    throw new Error('Image payload is too small or blank');
+  }
   if (binary.length > MAX_UPLOAD_IMAGE_BYTES) {
     throw new Error('Image exceeds 8 MB limit');
   }
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  const isPng = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+  const isJpg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  const isWebp = bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46;
+  if (!isPng && !isJpg && !isWebp) {
+    throw new Error('Unsupported or corrupt image binary');
+  }
   const ext = mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : mime.includes('webp') ? 'webp' : 'png';
   return { bytes, mime, ext };
 }
@@ -1083,10 +1092,18 @@ export async function onRequest(context) {
       modeRaw === 'transition' ||
       modeRaw === 'loop' ||
       Boolean(payload.last_frame_img);
+    const requiresImage =
+      wantsLoop || modeRaw === 'i2v' || modeRaw === 'idle' || modeRaw === 'image_to_video';
     const isLoop = wantsLoop && isI2V;
-    if (wantsLoop && !isI2V) {
-      return jsonResponse({ error: 'loop requires a source image (image_base64, image_url or img_id)' }, 400);
+    if (requiresImage && !isI2V) {
+      return jsonResponse({ error: 'idle/loop/i2v requires a valid source image (refusing t2v fallback)' }, 400);
     }
+    const safeImgId =
+      typeof imgId === 'number'
+        ? imgId
+        : /^\d+$/.test(String(imgId || '')) && Number.isSafeInteger(Number(imgId))
+          ? Number(imgId)
+          : imgId;
 
     // Seamless idle loop: first and last keyframe are the SAME uploaded image,
     // so the clip starts and ends on the identical portrait (locked framing).
@@ -1099,8 +1116,8 @@ export async function onRequest(context) {
 
     const upstreamBody = isLoop
       ? {
-          first_frame_img: Number(imgId) || imgId,
-          last_frame_img: Number(imgId) || imgId,
+          first_frame_img: safeImgId,
+          last_frame_img: safeImgId,
           prompt,
           duration,
           model: loopModel,
@@ -1109,7 +1126,7 @@ export async function onRequest(context) {
         }
       : isI2V
         ? {
-            img_id: Number(imgId) || imgId,
+            img_id: safeImgId,
             prompt,
             duration,
             model,

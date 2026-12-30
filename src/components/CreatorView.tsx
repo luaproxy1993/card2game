@@ -274,6 +274,7 @@ export const CreatorView: React.FC<Props> = ({
       const step3At = performance.now();
       onGameCreated(game);
 
+      let finalGame = game;
       let playUrl = '';
       let studioUrl = '';
       let isShortLink = false;
@@ -283,12 +284,13 @@ export const CreatorView: React.FC<Props> = ({
       try {
         const cloud = await publishGameToCloud(game, apiConfig);
         if (cloud) {
+          finalGame = cloud.game;
           playUrl = cloud.playUrl;
           studioUrl = cloud.studioUrl;
           isShortLink = true;
           cloudId = cloud.id;
           cloudEditToken = cloud.editToken;
-          onGameCreated(game, { id: cloud.id, editToken: cloud.editToken });
+          onGameCreated(finalGame, { id: cloud.id, editToken: cloud.editToken });
         }
       } catch {
         // seamlessly fall back to instant local links
@@ -296,9 +298,9 @@ export const CreatorView: React.FC<Props> = ({
 
       if (!playUrl) {
         const base = window.location.origin + window.location.pathname;
-        const encoded = await encodeGameToShareHash(game);
+        const encoded = await encodeGameToShareHash(finalGame);
         playUrl = base + encoded.hash;
-        studioUrl = `${base}#studio=${encodeURIComponent(game.id)}`;
+        studioUrl = `${base}#studio=${encodeURIComponent(finalGame.id)}`;
       }
 
       await holdStep(3, step3At);
@@ -311,7 +313,7 @@ export const CreatorView: React.FC<Props> = ({
       stageRef.current = 4;
       percentRef.current = 100;
       setPercent(100);
-      setResult({ game, playUrl, studioUrl, isShortLink, cloudId, cloudEditToken });
+      setResult({ game: finalGame, playUrl, studioUrl, isShortLink, cloudId, cloudEditToken });
     } catch (e) {
       stopPercentTimer();
       const message =

@@ -220,6 +220,13 @@ export async function encodeGameToShareHash(
     currentSpeaker: game.currentSpeaker,
     currentSpeech: game.currentSpeech,
     choices: game.choices,
+    comicIntro: game.comicIntro?.slice(0, 3).map((p) => ({
+      act: p.act,
+      title: p.title,
+      caption: p.caption,
+      image: p.image && !p.image.startsWith('data:') ? p.image : undefined,
+      framing: p.framing,
+    })),
     log: game.log.slice(-5),
   };
 

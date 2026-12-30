@@ -82,62 +82,106 @@ export function buildIdleLoopPrompt(game: GamePackage): string {
     motion = 'a shy blink, eyes glancing slightly aside and back, and hair moving gently';
   }
 
-  // Strictly anchor to the source image identity so PixVerse NEVER hallucinates a
-  // different person, gender, outfit, or dark background from card/role metadata.
+  // Strictly lock the original 2D illustration / anime art style and identity so PixVerse
+  // NEVER converts the card art into photorealistic / live-action / studio headshot photography.
   const prompt =
-    `Exact character and exact scene from the source image, starting and ending on this identical frame. ` +
-    `Preserve the exact face, gender, age, hairstyle, outfit, art style, lighting, colors, and background of the source image — ` +
-    `do NOT change the character's identity, gender, clothing, pose, or background. ` +
+    `Exact 2D illustrated character and exact scene from the reference image, starting and ending on this identical frame. ` +
+    `Strictly preserve the exact 2D anime illustration art style, linework, shading, face, eyes, hairstyle, outfit, colors, and background of the reference image — ` +
+    `NEVER convert to photorealistic, live-action, 3D realistic, or studio portrait photography, and do NOT change the character's identity, ethnicity, gender, clothing, pose, or background. ` +
     `Locked static tripod camera: zero camera movement, no zoom, no pan, no tilt, no dolly, no push-in, no reframing. ` +
-    `The character remains completely stationary in the exact same position and scale, never walking forward, never stepping closer, never turning away. ` +
+    `The character remains completely stationary in the exact same position and scale, never walking forward or turning away. ` +
     `Only subtle seamless idle micro-motions: ${motion}, faint ambient light shimmer. ` +
     `No scene change, no cuts, no morphing. The last frame must match the first frame pixel-for-pixel.`;
   return prompt.slice(0, 780);
 }
 
+function assertNonBlankCanvas(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+  const sampleW = Math.min(width, 64);
+  const sampleH = Math.min(height, 64);
+  const stepX = Math.max(1, Math.floor(width / sampleW));
+  const stepY = Math.max(1, Math.floor(height / sampleH));
+  const data = ctx.getImageData(0, 0, width, height).data;
+  let count = 0;
+  let sumLum = 0;
+  let minLum = 255;
+  let maxLum = 0;
+  for (let y = 0; y < height; y += stepY) {
+    for (let x = 0; x < width; x += stepX) {
+      const idx = (y * width + x) * 4;
+      const lum = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+      sumLum += lum;
+      if (lum < minLum) minLum = lum;
+      if (lum > maxLum) maxLum = lum;
+      count++;
+    }
+  }
+  const avgLum = count > 0 ? sumLum / count : 0;
+  const spread = maxLum - minLum;
+  // Reject solid black, solid white, or completely flat/corrupt canvases
+  if (count === 0 || spread < 8 || avgLum < 3) {
+    throw new Error('立绘画面为空或纯黑，已跳过动态循环并保留静态立绘');
+  }
+}
+
 async function portraitToUploadDataUrl(portraitUrl: string): Promise<{ image_base64?: string; image_url?: string }> {
-  if (/^https?:\/\//i.test(portraitUrl)) return { image_url: portraitUrl };
-  if (!portraitUrl.startsWith('data:image/')) {
-    // Relative asset path: fetch and inline.
+  if (!portraitUrl || !portraitUrl.trim()) {
+    throw new Error('缺少角色立绘，已跳过动态循环');
+  }
+  const isRemote = /^https?:\/\//i.test(portraitUrl);
+  let loadSrc = portraitUrl;
+  if (!isRemote && !portraitUrl.startsWith('data:image/')) {
     const resp = await fetch(portraitUrl);
     if (!resp.ok) throw new Error('立绘读取失败');
     const blob = await resp.blob();
-    portraitUrl = await new Promise<string>((resolve, reject) => {
+    loadSrc = await new Promise<string>((resolve, reject) => {
       const fr = new FileReader();
       fr.onload = () => resolve(String(fr.result));
       fr.onerror = () => reject(new Error('立绘读取失败'));
       fr.readAsDataURL(blob);
     });
   }
-  // Re-encode to JPEG so PixVerse always receives a supported format (png/jpeg),
-  // even when the browser stored the portrait as WebP.
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const im = new Image();
-      im.onload = () => resolve(im);
-      im.onerror = () => reject(new Error('decode'));
-      im.src = portraitUrl;
-    });
-    const w = img.naturalWidth || img.width;
-    const h = img.naturalHeight || img.height;
-    if (w && h) {
-      const scale = Math.min(1, 1280 / Math.max(w, h));
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(w * scale));
-      canvas.height = Math.max(1, Math.round(h * scale));
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const jpeg = canvas.toDataURL('image/jpeg', 0.92);
-        if (jpeg.startsWith('data:image/jpeg')) return { image_base64: jpeg };
-      }
-    }
-  } catch {
-    // fall through to original data
+
+  // Decode onto canvas to guarantee a valid, non-blank JPEG (supported by PixVerse)
+  // and prevent ever sending an empty/black frame that causes PixVerse to hallucinate.
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const im = new Image();
+    if (isRemote) im.crossOrigin = 'anonymous';
+    im.onload = () => resolve(im);
+    im.onerror = () => reject(new Error('立绘解码失败，保留静态立绘'));
+    im.src = loadSrc;
+  });
+  const w = img.naturalWidth || img.width;
+  const h = img.naturalHeight || img.height;
+  if (w < 64 || h < 64) {
+    throw new Error('立绘分辨率过小，已跳过动态循环');
   }
-  return { image_base64: portraitUrl };
+  const scale = Math.min(1, 1280 / Math.max(w, h));
+  const cw = Math.max(64, Math.round(w * scale));
+  const ch = Math.max(64, Math.round(h * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('无法初始化画布，保留静态立绘');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, cw, ch);
+  ctx.drawImage(img, 0, 0, cw, ch);
+
+  try {
+    assertNonBlankCanvas(ctx, cw, ch);
+  } catch (err) {
+    // If CORS prevented getImageData on a third-party URL, fall back to image_url only if remote & valid dimensions
+    if (isRemote && err instanceof DOMException) {
+      return { image_url: portraitUrl };
+    }
+    throw err;
+  }
+
+  const jpeg = canvas.toDataURL('image/jpeg', 0.92);
+  if (!jpeg.startsWith('data:image/jpeg') || jpeg.length < 2000) {
+    throw new Error('立绘编码异常，已跳过动态循环');
+  }
+  return { image_base64: jpeg };
 }
 
 export class PixverseQuotaError extends Error {}
