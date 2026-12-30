@@ -1,3 +1,4 @@
+import { parseTurnResponse } from './turnParser';
 import { sanitizeCardText } from './cardSanitizer';
 import { callChatCompletion, NATURAL_SPOKEN_CHINESE_RULE } from './compiler';
 import { inspectSponsorResponse, sponsorHeaders } from './usageLedger';
@@ -154,18 +155,6 @@ function runOfflineTurn(game: GamePackage, actionText: string): TurnResult {
   return { nextGame, deltas, usedAi: false };
 }
 
-function parseJsonLoose(text: string): Record<string, unknown> {
-  const cleaned = text.trim();
-  const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : cleaned;
-  const first = candidate.indexOf('{');
-  const last = candidate.lastIndexOf('}');
-  if (first >= 0 && last > first) {
-    return JSON.parse(candidate.slice(first, last + 1)) as Record<string, unknown>;
-  }
-  return JSON.parse(candidate) as Record<string, unknown>;
-}
-
 export async function runGameTurn(
   game: GamePackage,
   actionText: string,
@@ -214,7 +203,7 @@ export async function runGameTurn(
 
 ${NATURAL_SPOKEN_CHINESE_RULE}
 
-【原卡指令优先】若原卡的 system_prompt、post_history_instructions 或 description 规定了输出格式（例如每次回复末尾附状态栏、特定标记或固定段落），必须照做，并原样写进 narration 或 speech 中；原卡要求的篇幅优先于默认的句数建议。
+【原卡指令优先】若原卡的 system_prompt、post_history_instructions 或 description 规定了输出格式（例如每次回复末尾附状态栏、特定标记或固定段落），必须照做，并原样写进 narration 或 speech 中；原卡要求的篇幅优先于默认的句数建议。所有内容仍须放进本回合的 JSON 对象字段中，最终只返回一个合法的 JSON 对象。
 
 【当前状态】
 - 游戏：《${game.title}》
@@ -244,11 +233,12 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
       apiConfig,
       [
         { role: 'system', content: systemPrompt },
-        { role: 'user', content: `近期剧情：\n${recentLog}\n\n玩家行动：${actionText}` },
+        { role: 'user', content: `近期剧情：\n${recentLog}\n\n玩家行动：${actionText}\n\n请严格只输出一个 JSON 对象，包含 narration、speaker、castId、speech、locationId、statChanges、addItems、choices。不要在 JSON 之外输出任何正文。` },
       ],
-      3200
+      3200,
+      true
     );
-    const parsed = parseJsonLoose(content);
+    const parsed = parseTurnResponse(content, game);
     const nextTurn = game.turn + 1;
     const rawChanges =
       parsed.statChanges && typeof parsed.statChanges === 'object'
@@ -267,14 +257,23 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
 
     const speaker = sanitizeCardText(String(parsed.speaker || nextCast?.name || game.characterName), game.characterName) || game.characterName;
     const narration = sanitizeCardText(String(parsed.narration || ''), speaker);
-    const speech = sanitizeCardText(String(parsed.speech || '继续说，我在听。'), speaker) || '继续说，我在听。';
-    const choices: ChoiceOption[] =
-      Array.isArray(parsed.choices) && parsed.choices.length >= 2
-        ? (parsed.choices as Array<Record<string, unknown>>).slice(0, 4).map((c, idx) => ({
-            id: String(c.id || `ai-${nextTurn}-${idx + 1}`),
-            label: String(c.label || `行动 ${idx + 1}`),
-          }))
-        : game.choices;
+    const proseFallback = parsed.proseFallback === true;
+    const speech = proseFallback
+      ? sanitizeCardText(String(parsed.speech || ''), speaker)
+      : sanitizeCardText(String(parsed.speech || '继续说，我在听。'), speaker) || '继续说，我在听。';
+    const parsedChoices: ChoiceOption[] = Array.isArray(parsed.choices)
+      ? (parsed.choices as unknown[]).slice(0, 4).flatMap((choice, idx) => {
+          if (typeof choice === 'string' && choice.trim()) {
+            return [{ id: `ai-${nextTurn}-${idx + 1}`, label: sanitizeCardText(choice, speaker) }];
+          }
+          if (!choice || typeof choice !== 'object') return [];
+          const c = choice as Record<string, unknown>;
+          if (typeof c.label !== 'string' || !c.label.trim()) return [];
+          const label = sanitizeCardText(c.label, speaker);
+          return label ? [{ id: String(c.id || `ai-${nextTurn}-${idx + 1}`), label }] : [];
+        }).filter((c) => c.label)
+      : [];
+    const choices: ChoiceOption[] = parsedChoices.length >= 2 ? parsedChoices : game.choices;
 
     const inventory = mergeInventory(
       game.inventory,
@@ -311,7 +310,7 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
           id: `n-${nextTurn}-${Date.now()}`,
           role: 'narrator',
           speaker,
-          paragraphs: [narration, `“${speech}”`].filter(Boolean),
+          paragraphs: [narration, speech ? `“${speech}”` : ''].filter(Boolean),
           turn: nextTurn,
           locationName: nextLoc.name,
           timestamp: Date.now() + 1,

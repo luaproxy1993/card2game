@@ -1,3 +1,4 @@
+import { extractJson } from './turnParser';
 import {
   buildFallbackComicVisualPrompt,
   buildThreeActsFromOpening,
@@ -325,21 +326,16 @@ function buildFallbackVisualPrompt(
 }
 
 function parseJsonLoose(text: string): Record<string, unknown> {
-  const cleaned = text.trim();
-  const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : cleaned;
-  const firstBrace = candidate.indexOf('{');
-  const lastBrace = candidate.lastIndexOf('}');
-  if (firstBrace >= 0 && lastBrace > firstBrace) {
-    return JSON.parse(candidate.slice(firstBrace, lastBrace + 1)) as Record<string, unknown>;
-  }
-  return JSON.parse(candidate) as Record<string, unknown>;
+  const parsed = extractJson(text);
+  if (!parsed) throw new Error('AI 编译结果不是有效的 JSON');
+  return parsed;
 }
 
 export async function callChatCompletion(
   apiConfig: ApiConfig,
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
-  maxTokens = 1000
+  maxTokens = 1000,
+  jsonMode = false
 ): Promise<string> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -351,7 +347,7 @@ export async function callChatCompletion(
   });
   try {
     return await Promise.race([
-      callChatCompletionInner(apiConfig, messages, maxTokens, controller.signal),
+      callChatCompletionInner(apiConfig, jsonMode ? ensureJsonPrompt(messages) : messages, maxTokens, controller.signal, jsonMode),
       timeout,
     ]);
   } finally {
@@ -359,38 +355,57 @@ export async function callChatCompletion(
   }
 }
 
+type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string };
+
+function ensureJsonPrompt(messages: ChatMessage[]): ChatMessage[] {
+  if (messages.some((m) => /JSON/i.test(m.content))) return messages;
+  return [
+    { role: 'system', content: '只输出一个合法的 JSON 对象。 / Return only one valid JSON object.' },
+    ...messages,
+  ];
+}
+
 async function callChatCompletionInner(
   apiConfig: ApiConfig,
-  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+  messages: ChatMessage[],
   maxTokens: number,
-  signal: AbortSignal
+  signal: AbortSignal,
+  jsonMode: boolean
 ): Promise<string> {
   if (apiConfig.mode === 'sponsor') {
     if (!apiConfig.sponsorProxyUrl.trim()) {
       throw new Error('尚未填写作者请客代理地址');
     }
     const endpoint = apiConfig.sponsorProxyUrl.replace(/\/+$/, '') + '/api/chat';
-    const resp = await fetch(endpoint, {
-      method: 'POST',
-      signal,
-      headers: sponsorHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({
-        model: apiConfig.model || 'deepseek-chat',
-        messages,
-        max_tokens: Math.min(maxTokens, 4000),
-        temperature: 0.8,
-      }),
-    });
-    await inspectSponsorResponse(resp);
-    if (!resp.ok) {
-      const errText = await resp.text().catch(() => '');
-      throw new Error(`代理接口返回 ${resp.status}${errText ? '：' + errText.slice(0, 120) : ''}`);
-    }
-    const data = (await resp.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
+    const send = (useJson: boolean) =>
+      fetch(endpoint, {
+        method: 'POST',
+        signal,
+        headers: sponsorHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          model: apiConfig.model || 'deepseek-chat',
+          messages,
+          max_tokens: Math.min(maxTokens, 4000),
+          temperature: 0.8,
+          ...(useJson ? { response_format: { type: 'json_object' } } : {}),
+        }),
+      });
+    const readContent = async (useJson: boolean): Promise<string> => {
+      const resp = await send(useJson);
+      await inspectSponsorResponse(resp);
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '');
+        throw new Error(`代理接口返回 ${resp.status}${errText ? '：' + errText.slice(0, 120) : ''}`);
+      }
+      const data = (await resp.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      return data.choices?.[0]?.message?.content || '';
     };
-    const content = data.choices?.[0]?.message?.content;
-    if (!content) throw new Error('代理返回内容为空');
+    let content = await readContent(jsonMode);
+    // DeepSeek JSON mode can occasionally return an empty completion.
+    if (!content.trim() && jsonMode) content = await readContent(false);
+    if (!content.trim()) throw new Error('代理返回内容为空');
     return content;
   }
 
@@ -400,22 +415,36 @@ async function callChatCompletionInner(
     }
     const base = (apiConfig.baseUrl || 'https://api.deepseek.com').replace(/\/+$/, '');
     const url = base.endsWith('/v1') ? `${base}/chat/completions` : `${base}/v1/chat/completions`;
-    const resp = await fetch(url, {
-      method: 'POST',
-      signal,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiConfig.apiKey.trim()}`,
-      },
-      body: JSON.stringify({
-        model: apiConfig.model || 'deepseek-chat',
-        messages,
-        max_tokens: Math.min(maxTokens, 4000),
-        temperature: 0.8,
-      }),
-    });
+    const send = (useJson: boolean) =>
+      fetch(url, {
+        method: 'POST',
+        signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiConfig.apiKey.trim()}`,
+        },
+        body: JSON.stringify({
+          model: apiConfig.model || 'deepseek-chat',
+          messages,
+          max_tokens: Math.min(maxTokens, 4000),
+          temperature: 0.8,
+          ...(useJson ? { response_format: { type: 'json_object' } } : {}),
+        }),
+      });
+    let resp = await send(jsonMode);
+    let errText = resp.ok ? '' : await resp.text().catch(() => '');
+    if (!resp.ok && jsonMode) {
+      const mentionsFormat = /response[_ -]?format|json[_ -]?(?:object|mode|schema)|structured[_ -]?output/i.test(errText);
+      const canRetry =
+        resp.status === 400 ||
+        resp.status === 422 ||
+        ([404, 405, 415, 500, 501].includes(resp.status) && mentionsFormat);
+      if (canRetry) {
+        resp = await send(false);
+        errText = resp.ok ? '' : await resp.text().catch(() => '');
+      }
+    }
     if (!resp.ok) {
-      const errText = await resp.text().catch(() => '');
       throw new Error(`API 返回 ${resp.status}${errText ? '：' + errText.slice(0, 120) : ''}`);
     }
     const data = (await resp.json()) as {
@@ -506,7 +535,8 @@ ${!raw.firstMes.trim() ? '  "openingNarration": "120-260字忠实于原设定的
           }),
         },
       ],
-      1550
+      1550,
+      true
     );
     const parsed = parseJsonLoose(content);
     const locations =

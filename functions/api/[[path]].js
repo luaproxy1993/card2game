@@ -1068,9 +1068,16 @@ export async function onRequest(context) {
     const attr = extractAttribution(request, payload);
     const model = ALLOWED_MODELS.has(payload.model) ? payload.model : 'deepseek-chat';
     const maxTokens = Math.min(Math.max(128, Number(payload.max_tokens) || 900), 4000);
-    const messages = Array.isArray(payload.messages) ? payload.messages.slice(-16) : [];
+    let messages = Array.isArray(payload.messages) ? payload.messages.slice(-16) : [];
     if (messages.length === 0) {
       return jsonResponse({ error: 'messages is required' }, 400);
+    }
+    const jsonMode = payload.response_format?.type === 'json_object';
+    if (jsonMode && !messages.some((m) => typeof m?.content === 'string' && /JSON/i.test(m.content))) {
+      messages = [
+        { role: 'system', content: '只输出一个合法的 JSON 对象。 / Return only one valid JSON object.' },
+        ...messages,
+      ];
     }
     const upstream = await fetch('https://api.deepseek.com/v1/chat/completions', {
       method: 'POST',
@@ -1083,6 +1090,7 @@ export async function onRequest(context) {
         messages,
         max_tokens: maxTokens,
         temperature: typeof payload.temperature === 'number' ? payload.temperature : 0.8,
+        ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
       }),
     });
     const bodyText = await upstream.text();
