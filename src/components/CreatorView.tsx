@@ -37,7 +37,7 @@ interface BuildStep {
   code: string;
   label: string;
   detail: string;
-  status: 'pending' | 'active' | 'done';
+  status: 'pending' | 'active' | 'done' | 'error';
 }
 
 interface BuiltResult {
@@ -95,6 +95,7 @@ export const CreatorView: React.FC<Props> = ({
   const [pasteText, setPasteText] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [copyErr, setCopyErr] = useState<string | null>(null);
   const [steps, setSteps] = useState<BuildStep[] | null>(null);
   const [result, setResult] = useState<BuiltResult | null>(null);
   const [copiedWhich, setCopiedWhich] = useState<'play' | 'studio' | null>(null);
@@ -137,6 +138,22 @@ export const CreatorView: React.FC<Props> = ({
 
   useEffect(() => () => stopPercentTimer(), []);
 
+  useEffect(() => {
+    if (!err) return;
+    const id = window.requestAnimationFrame(() => {
+      const card = progressCardRef.current;
+      if (!card) return;
+      const rect = card.getBoundingClientRect();
+      const parent = card.closest('.scroll')?.getBoundingClientRect();
+      const top = Math.max(0, parent?.top ?? 0);
+      const bottom = Math.min(window.innerHeight, parent?.bottom ?? window.innerHeight);
+      if (rect.top < top || rect.top > bottom - 160) {
+        card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [err]);
+
   // Mobile: bring the live percentage + spinner into view as soon as generation starts.
   useEffect(() => {
     if (runId === 0) return;
@@ -161,6 +178,7 @@ export const CreatorView: React.FC<Props> = ({
     runningRef.current = true;
     setBusy(true);
     setErr(null);
+    setCopyErr(null);
     setResult(null);
     setSteps(INITIAL_STEPS.map((s, i) => ({ ...s, status: i === 0 ? 'active' : 'pending' })));
     stageRef.current = 0;
@@ -268,7 +286,23 @@ export const CreatorView: React.FC<Props> = ({
       setResult({ game, playUrl, studioUrl, isShortLink, cloudId, cloudEditToken });
     } catch (e) {
       stopPercentTimer();
-      setErr(e instanceof Error ? e.message : '导入失败，请换一张角色卡或改用粘贴设定。');
+      const message =
+        (e instanceof Error && e.message) ||
+        (typeof e === 'string' && e) ||
+        '导入失败，请换一张角色卡或改用粘贴设定。';
+      const failedStep = Math.max(0, Math.min(INITIAL_STEPS.length - 1, stageRef.current));
+      setSteps((prev) =>
+        prev
+          ? prev.map((s, i) =>
+              i === failedStep
+                ? { ...s, status: 'error', detail: message }
+                : s.status === 'active'
+                  ? { ...s, status: 'pending' }
+                  : s
+            )
+          : prev
+      );
+      setErr(message);
     } finally {
       stopPercentTimer();
       runningRef.current = false;
@@ -283,7 +317,7 @@ export const CreatorView: React.FC<Props> = ({
       const len = (raw.description.length + raw.personality.length + raw.scenario.length);
       return {
         raw,
-        summary: `${raw.sourceKind === 'png' ? 'PNG 角色卡' : 'JSON 角色卡'}「${raw.name}」· ${raw.portraitDataUrl ? '含立绘' : '无图'} · ${len} 字设定`,
+        summary: `${/\.(txt|md)$/i.test(file.name) ? '文本设定' : /\.jpe?g$/i.test(file.name) ? 'JPEG 图片' : /\.webp$/i.test(file.name) ? 'WebP 图片' : raw.sourceKind === 'png' ? 'PNG 角色卡' : 'JSON 角色卡'}「${raw.name}」· ${raw.portraitDataUrl ? '含立绘' : '无图'} · ${len} 字设定`,
       };
     });
   };
@@ -301,11 +335,12 @@ export const CreatorView: React.FC<Props> = ({
 
   const copyText = async (which: 'play' | 'studio', text: string) => {
     try {
+      setCopyErr(null);
       await navigator.clipboard.writeText(text);
       setCopiedWhich(which);
       window.setTimeout(() => setCopiedWhich(null), 2000);
     } catch {
-      setErr('复制失败，请长按链接或导出单文件 HTML。');
+      setCopyErr('复制失败，请长按链接或导出单文件 HTML。');
     }
   };
 
@@ -361,20 +396,27 @@ export const CreatorView: React.FC<Props> = ({
 
             {/* Progress Rail + Dual-Link Result Card */}
             {steps && (
-              <section className="progress-card" aria-live="polite" ref={progressCardRef}>
+              <section className={`progress-card${err ? ' has-error' : ''}`} aria-live="polite" ref={progressCardRef}>
                 <div className="progress-head">
                   <div>
                     <div className="progress-kicker">
-                      {result ? '作品已就绪 · 已存入本地示范游戏' : '正在将角色卡编译成可玩游戏'}
+                      {err ? '导入中断' : result ? '作品已就绪 · 已存入本地示范游戏' : '正在将角色卡编译成可玩游戏'}
                     </div>
                     <h2 className="progress-title">
-                      {result ? result.game.title : '正在构建你的专属作品…'}
+                      {err ? '未能完成解析或编译' : result ? result.game.title : '正在构建你的专属作品…'}
                     </h2>
                   </div>
-                  <span className={`progress-badge ${result ? 'done' : 'running'}`}>
-                    {result ? '已完成 · 100%' : `${Math.min(98, Math.round(percent))}%`}
+                  <span className={`progress-badge ${err ? 'error' : result ? 'done' : 'running'}`}>
+                    {err ? '失败' : result ? '已完成 · 100%' : `${Math.min(98, Math.round(percent))}%`}
                   </span>
                 </div>
+
+                {err && (
+                  <div className="progress-error" role="alert">
+                    <div className="progress-error-message">{err}</div>
+                    <div className="progress-error-hint">可以在下方重新选择文件，或改用粘贴设定。</div>
+                  </div>
+                )}
 
                 <div className="progress-meter">
                   <div className="progress-meter-head">
@@ -384,7 +426,7 @@ export const CreatorView: React.FC<Props> = ({
                         : `${steps[activeStep]?.code ?? '01'} ${steps[activeStep]?.label ?? '解析角色卡 / 设定'}`}
                     </span>
                     <span className="progress-meter-pct">
-                      {result ? '已完成 · 100%' : `${Math.min(98, Math.round(percent))}%`}
+                      {err ? '失败' : result ? '已完成 · 100%' : `${Math.min(98, Math.round(percent))}%`}
                     </span>
                   </div>
                   <div
@@ -395,7 +437,7 @@ export const CreatorView: React.FC<Props> = ({
                     aria-valuenow={result ? 100 : Math.min(98, Math.round(percent))}
                   >
                     <div
-                      className={`progress-meter-fill ${result ? 'done' : 'running'}`}
+                      className={`progress-meter-fill ${err ? 'error' : result ? 'done' : 'running'}`}
                       style={{ width: `${result ? 100 : Math.min(98, percent)}%` }}
                     />
                   </div>
@@ -404,9 +446,9 @@ export const CreatorView: React.FC<Props> = ({
                 <div className="progress-rail" aria-hidden="true">
                   {steps.map((step, idx) => (
                     <React.Fragment key={step.code}>
-                      <div className={`rail-node ${step.status}`}>
-                        {step.status === 'active' && <span className="rail-spinner" aria-hidden="true" />}
-                        <span className="rail-node-label">{step.status === 'done' ? '✓' : step.code}</span>
+                      <div className={`rail-node ${err && step.status === 'active' ? 'error' : step.status}`}>
+                        {!err && !result && step.status === 'active' && <span className="rail-spinner" aria-hidden="true" />}
+                        <span className="rail-node-label">{step.status === 'done' ? '✓' : step.status === 'error' ? '!' : step.code}</span>
                       </div>
                       {idx < steps.length - 1 && (
                         <div className={`rail-line ${step.status === 'done' ? 'done' : ''}`} />
@@ -417,16 +459,16 @@ export const CreatorView: React.FC<Props> = ({
 
                 <ol className="progress-steps">
                   {steps.map((step) => (
-                    <li key={step.code} className={`progress-step ${step.status}`}>
+                    <li key={step.code} className={`progress-step ${err && step.status === 'active' ? 'error' : step.status}`}>
                       <span className="step-code">{step.code}</span>
                       <div className="step-body">
                         <div className="step-label">{step.label}</div>
                         <div className="step-detail">{step.detail}</div>
-                        {step.status === 'active' && !result && (
+                        {step.status === 'active' && !result && !err && (
                           <div className="step-live">正在处理中…</div>
                         )}
                       </div>
-                      {step.status === 'active' && !result && (
+                      {step.status === 'active' && !result && !err && (
                         <span className="step-spinner" aria-hidden="true" />
                       )}
                     </li>
@@ -544,7 +586,7 @@ export const CreatorView: React.FC<Props> = ({
                   <input
                     ref={inputRef}
                     type="file"
-                    accept=".png,.json,image/png,application/json"
+                    accept=".png,.json,.txt,.md,.jpg,.jpeg,.webp,image/png,application/json,text/plain,text/markdown,image/jpeg,image/webp"
                     hidden
                     onChange={(e) => {
                       handleFile(e.target.files?.[0]);
@@ -557,7 +599,7 @@ export const CreatorView: React.FC<Props> = ({
                   <div className="drop-title">
                     {busy ? '正在编译角色卡…' : '拖入或从手机相册选择角色卡'}
                   </div>
-                  <div className="drop-hint">支持 SillyTavern PNG（V1/V2/V3）与 JSON 角色卡</div>
+                  <div className="drop-hint">支持 PNG / JSON 角色卡、TXT / Markdown 设定，以及 JPG / WebP 图片</div>
                 </div>
 
                 <button
@@ -632,7 +674,9 @@ export const CreatorView: React.FC<Props> = ({
               </>
             )}
 
-            {err && <div className="inspector-error" style={{ width: '100%', marginTop: 14 }}>{err}</div>}
+            {(copyErr || (err && !steps)) && (
+              <div className="inspector-error" style={{ width: '100%', marginTop: 14 }}>{copyErr || err}</div>
+            )}
           </div>
         </div>
       </div>

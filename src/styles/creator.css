@@ -156,3 +156,69 @@
     animation-duration: 2.4s;
   }
 }
+
+/* Import or compilation failed */
+.progress-card.has-error {
+  border-color: rgba(168, 56, 37, 0.45);
+}
+
+.progress-badge.error {
+  background: #a83825;
+  color: #fff;
+}
+
+.progress-error {
+  margin: 0 0 18px;
+  padding: 14px 16px;
+  border: 1px solid rgba(168, 56, 37, 0.38);
+  border-left: 4px solid #a83825;
+  border-radius: 10px;
+  background: #fff1ec;
+  color: #8f2c1c;
+}
+
+.progress-error-message {
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.progress-error-hint {
+  margin-top: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #704238;
+}
+
+.progress-step.error {
+  border: 1px solid rgba(168, 56, 37, 0.38);
+  background: rgba(168, 56, 37, 0.07);
+}
+
+.progress-step.error .step-detail {
+  color: #a83825;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.rail-node.error {
+  border-color: #a83825;
+  color: #a83825;
+}
+
+.progress-card.has-error .progress-step.active,
+.progress-card.has-error .rail-node.active,
+.progress-card.has-error .progress-meter-fill {
+  animation: none;
+}
+
+.progress-card.has-error .progress-step.active::before,
+.progress-card.has-error .progress-step.active::after,
+.progress-card.has-error .rail-node.active::before,
+.progress-card.has-error .rail-node.active::after,
+.progress-card.has-error .progress-meter-fill::after {
+  animation: none;
+  display: none;
+}
