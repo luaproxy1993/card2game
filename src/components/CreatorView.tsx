@@ -287,7 +287,7 @@ export const CreatorView: React.FC<Props> = ({
       setStep(
         1,
         'done',
-        `${usedAi ? 'AI 编译' : '本地编译'} · ${workingGame.locations.length} 场景 · ${workingGame.stats.length} 数值 · ${workingGame.comicIntro?.length || 0} 幕分镜`
+        `${usedAi ? 'AI 完整编译' : '本地编译'} · ${workingGame.locations.length} 场景 · ${workingGame.stats.length} 数值 · ${workingGame.comicIntro?.length || 0} 幕分镜`
       );
       bumpPercent(STEP_RANGE[2].from);
 

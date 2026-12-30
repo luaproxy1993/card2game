@@ -254,17 +254,26 @@ export function buildThreeActsFromOpening(
         sentences.slice(Math.ceil((2 * n) / 3)).join(''),
       ];
     } else {
+      const cleanDisplayTitle = (title || charName || '故事')
+        .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+        .trim() || '故事';
       beats = [
-        clean || `故事在${title}拉开序幕。`,
-        charName === '旁白' ? '周围的人各自忙碌着，一连串新的事情正等着你。' : `${charName}出现在你的视野之中，命运的齿轮开始转动。`,
-        charName === '旁白' ? '接下来怎么走，取决于你现在的选择。' : `面对眼前的${charName}，你的选择将决定接下来的一切。`,
+        clean || `${cleanDisplayTitle}的序幕就此拉开，眼前的景象正慢慢清晰。`,
+        charName === '旁白'
+          ? '周围的人各有盘算，几条暗线正在你面前悄然交汇。'
+          : `${charName}就在眼前，空气里留着还没说出口的话。`,
+        charName === '旁白'
+          ? '局势已经摆在台面上，下一步怎么落子由你决定。'
+          : `接下来如何回应${charName}，将直接改变故事的走向。`,
       ];
     }
   }
 
-  const labels = ['序幕 · 入场', '转折 · 相遇', '此刻 · 启程'];
+  const labels = ['第一幕 · 序曲', '第二幕 · 起势', '第三幕 · 开局'];
   const framings: Array<'wide' | 'mid' | 'close'> = ['wide', 'mid', 'close'];
-  const safeTitle = (title || charName || '开场').slice(0, 14);
+  const safeTitle = ((title || charName || '开场')
+    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+    .trim() || '开场').slice(0, 14);
 
   return [0, 1, 2].map((i) => {
     const actTitle = `${safeTitle} · ${labels[i]}`;

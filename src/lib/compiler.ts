@@ -77,7 +77,7 @@ function defaultLocationsForMode(
     ];
   }
   return [
-    { id: 'loc-main', name: '主场景', description: snippet || '光线柔和的私密空间，只有你们两个人。', atmosphere: '静谧温暖', backdropUrl },
+    { id: 'loc-main', name: '初遇之地', description: snippet || '光线柔和的私密空间，故事正从这里展开。', atmosphere: '静谧温暖', backdropUrl },
     { id: 'loc-window', name: '窗边角落', description: '靠近窗台的座位，能看清外面的天色变化。', atmosphere: '轻松自在', backdropUrl },
     { id: 'loc-walk', name: '户外小径', description: '出门透透气、并肩散步的地方。', atmosphere: '微风拂面', backdropUrl },
   ];
@@ -90,7 +90,7 @@ function defaultLocationsForMode(
 function splitFirstMes(firstMes: string, charName: string): { narration: string; speech: string; paragraphs: string[] } {
   const cleaned = sanitizeCardText(firstMes, charName);
   if (!cleaned) {
-    return { narration: '', speech: '', paragraphs: [`${charName}看向你。`] };
+    return { narration: '', speech: '', paragraphs: ['故事从这里正式开始。'] };
   }
   const paragraphs = cleaned.split(/\n\s*\n/).map((x) => x.trim()).filter(Boolean);
   return { narration: cleaned, speech: '', paragraphs: paragraphs.length ? paragraphs : [cleaned] };
@@ -168,7 +168,7 @@ function fallbackPromptOpening(text: string): string {
     const parts = line.match(/[^。！？!?]+[。！？!?]+|[^.!?\n]+[。！？!?]*$/g) || [];
     for (const part of parts) {
       const s = sanitizeCardText(part.trim(), '');
-      if (s.length < 8 || !/[。！？!?]/.test(s) || /看向你[。！？]?$/.test(s)) continue;
+      if (s.length < 8 || !/[。！？!?]/.test(s)) continue;
       if (isGameTitle(s) && s.length < 28) continue;
       if (s.length > 180) continue;
       sentences.push(s);
@@ -248,8 +248,26 @@ function extractOpeningFromPromptText(text: string): string {
   return block.length >= 20 ? block : '';
 }
 
-export function extractRawFromPromptText(promptText: string): ImportedCardRaw {
+export const MAX_PROMPT_CHARS = 50000;
+export const MIN_PROMPT_CHARS = 30;
+
+export function validatePromptTextSize(promptText: string): string {
   const text = promptText.trim();
+  if (text.length < MIN_PROMPT_CHARS) {
+    throw new Error(
+      `输入内容过短（当前仅 ${text.length} 字，至少需要 ${MIN_PROMPT_CHARS} 字），请提供完整的角色设定或文游指令后再试。`
+    );
+  }
+  if (text.length > MAX_PROMPT_CHARS) {
+    throw new Error(
+      `文档内容过长（当前 ${text.length.toLocaleString()} 字，上限 ${MAX_PROMPT_CHARS.toLocaleString()} 字），暂不支持整本小说或超长原文直接导入。请截取核心世界观、规则与开场白后再上传，以保证成品还原度。`
+    );
+  }
+  return text;
+}
+
+export function extractRawFromPromptText(promptText: string): ImportedCardRaw {
+  const text = validatePromptTextSize(promptText);
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const cleanedFirstLine = lines[0] ? cleanPromptTitle(lines[0]) : '';
   const titleField = text.match(/(?:游戏名称|游戏名|文游名称|文游标题|标题)\s*[：:]\s*([^\n]{1,40})/);
@@ -393,7 +411,7 @@ export function compileCardLocally(
     ],
     comicIntro: buildThreeActsFromOpening(
       narration,
-      raw.name && raw.name.trim() ? raw.name.trim() : charName,
+      isPrompt ? promptTitle : cleanPromptTitle(raw.name || '') || charName,
       charName,
       portraitUrl || backdropUrl
     ),
@@ -410,7 +428,7 @@ export function compileCardLocally(
     ],
     createdAt: Date.now(),
     visualPrompt: buildFallbackVisualPrompt(
-      raw.name && raw.name.trim() ? raw.name.trim() : charName,
+      isPrompt ? promptTitle : cleanPromptTitle(raw.name || '') || charName,
       locations[0]?.name || '',
       charName,
       raw.tags[0] || modeLabel + '主角',
@@ -464,9 +482,9 @@ export async function callChatCompletion(
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      reject(new Error('DeepSeek 响应超时（90 秒），请稍后重试'));
+      reject(new Error('DeepSeek 响应超时（65 秒），请稍后重试'));
       controller.abort();
-    }, 90000);
+    }, 65000);
   });
   try {
     return await Promise.race([
@@ -618,7 +636,7 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
 【关键约束】
 1. characterName 必须是立绘对应的主要互动角色（NPC / 女主或男主，例如 {{char 1}} 或 <Main_Character> 中的姓名）。绝对不能填玩家 {{user}}/<user> 的身份、头衔或占位词（如「刘家独子」「主角」「玩家」「你」）。
 2. title 优先保留原卡故事名（如果原卡 name 本身就是故事名，如「迟归人」，直接保留）。
-3. 纯文本模拟器中，若没有适合作为主要互动 NPC 的固定角色，characterName 填「旁白」。绝对不能把游戏标题当作角色名。title 去掉首尾 emoji 和装饰符号。locations 必须是符合原作的具体地点，不得使用「主场景」。所有字段保持简洁，确保完整返回 JSON。
+3. 纯文本模拟器中，若没有适合作为主要互动 NPC 的固定角色，characterName 填「旁白」。绝对不能把游戏标题当作角色名。title 去掉首尾 emoji 和装饰符号。locations 必须是符合原作的具体地点名称，不得使用空泛占位地名。所有字段保持简洁，确保完整返回 JSON。
 4. comicIntro 必须严格依据原卡 firstMes（若为空则依据原作描述）的真实剧情，提炼 3 幕前期交代漫画（每幕含中文 title、40-90 字中文 caption、以及 35-65 词英文 visualPrompt）。硬性要求：每一幕的 visualPrompt 必须忠实描绘该幕剧情发生的真实具体场景、人物年龄/姿态、环境道具、时间光线与氛围（例如老人病榻医院病房黄昏、重返十八岁盛夏教室窗边、校门口或课桌重逢等），三幕画面必须截然不同且有剧情推进感，绝对禁止三幕都画成同一张主角大头立绘！保持与原作一致的 2D 动漫/半写实插画画风，4:3 横版分镜构图，禁止文字水印，且不得包含任何 XML/HTML/插件占位标签（如 <StatusPlaceHolderImpl/>）。
 只输出严格 JSON：
 {
@@ -729,7 +747,7 @@ ${!raw.firstMes.trim() ? '  "openingNarration": "120-260字忠实于原设定的
     // opening when the imported card / prompt has no first_mes at all.
     const hasOriginalOpening = Boolean(raw.firstMes && raw.firstMes.trim());
     let aiNarration = typeof parsed.openingNarration === 'string' ? parsed.openingNarration.trim() : '';
-    if (raw.sourceKind === 'prompt' && /看向你[。！!]?\s*$/.test(aiNarration) && aiNarration.length < 40) {
+    if (raw.sourceKind === 'prompt' && aiNarration.length < 24) {
       aiNarration = '';
     }
     const aiSpeech = typeof parsed.openingSpeech === 'string' ? parsed.openingSpeech.trim() : '';
@@ -744,7 +762,7 @@ ${!raw.firstMes.trim() ? '  "openingNarration": "120-260字忠实于原设定的
     const comicPanels =
       Array.isArray(parsed.comicIntro) && parsed.comicIntro.length >= 2
         ? (parsed.comicIntro as Array<Record<string, unknown>>).slice(0, 3).map((p, idx) => {
-            const actTitle = sanitizeCardText(String(p.title || `第 ${idx + 1} 幕`), characterName);
+            const actTitle = cleanPromptTitle(sanitizeCardText(String(p.title || `第 ${idx + 1} 幕`), characterName)) || `第 ${idx + 1} 幕`;
             const actCaption = sanitizeCardText(String(p.caption || ''), characterName);
             const rawVp = typeof p.visualPrompt === 'string' ? p.visualPrompt.trim() : '';
             return {
@@ -814,10 +832,8 @@ ${!raw.firstMes.trim() ? '  "openingNarration": "120-260字忠实于原设定的
     return { game: compiled, usedAi: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'AI 编译超时';
-    return {
-      game: localBase,
-      usedAi: false,
-      notice: `AI 编译暂未连通（${msg}），已切换本地即时编译，可先直接开玩。`,
-    };
+    throw new Error(
+      `AI 编译未能完整解析当前设定（${msg}）。为避免降级成简陋模板已中止生成，请稍后重试。`
+    );
   }
 }

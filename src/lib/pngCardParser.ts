@@ -433,18 +433,32 @@ export function normalizeCardObject(
     ? data.tags.map((t) => String(t)).filter(Boolean)
     : [];
 
+  const normDesc = asString(data.description || data.char_persona || '');
+  const normPers = asString(data.personality || '');
+  const normScen = asString(data.scenario || data.world_scenario || '');
+  const normFirst = asString(data.first_mes || data.char_greeting || '');
+  const normSys = asString(data.system_prompt);
+  const normLore = extractLoreEntries(data);
+  const totalCardChars =
+    normDesc.length + normPers.length + normScen.length + normFirst.length + normSys.length +
+    normLore.reduce((sum, e) => sum + e.length, 0);
+  if (totalCardChars > 120000) {
+    throw new Error(
+      `角色卡内容过长（当前约 ${totalCardChars.toLocaleString()} 字，上限 120,000 字），暂不支持整本小说级超长设定直接导入。请精简世界书或截取核心章节后再上传。`
+    );
+  }
   return {
     name: asString(data.name || data.char_name || '未命名角色'),
-    description: asString(data.description || data.char_persona || ''),
-    personality: asString(data.personality || ''),
-    scenario: asString(data.scenario || data.world_scenario || ''),
-    firstMes: asString(data.first_mes || data.char_greeting || ''),
+    description: normDesc,
+    personality: normPers,
+    scenario: normScen,
+    firstMes: normFirst,
     mesExample: asString(data.mes_example || data.example_dialogue || ''),
-    loreEntries: extractLoreEntries(data),
+    loreEntries: normLore,
     tags: rawTags,
     portraitDataUrl,
     sourceKind,
-    systemPrompt: asString(data.system_prompt),
+    systemPrompt: normSys,
     postHistoryInstructions: asString(data.post_history_instructions),
     creatorNotes: asString(data.creator_notes || data.creatorcomment),
     alternateGreetings: stringList(data.alternate_greetings),

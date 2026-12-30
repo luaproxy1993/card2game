@@ -190,7 +190,7 @@ function convertCatalogItem(raw: RawCatalogGame): GamePackage {
     timeLabel,
     objective: `在「${locations[0]?.name || '当前场景'}」展开故事，与${mainChar.name}互动推进剧情。`,
     currentLocationId: locations[0]?.id || 'scene_1',
-    locations: locations.length > 0 ? locations : [{ id: 'scene_1', name: '主场景', description: '', atmosphere: '', backdropUrl: coverUrl }],
+    locations: locations.length > 0 ? locations : [{ id: 'scene_1', name: '开场场景', description: '', atmosphere: '', backdropUrl: coverUrl }],
     stats: stats.slice(0, 5),
     statusTags: statusTags.slice(0, 3),
     inventory: [],
