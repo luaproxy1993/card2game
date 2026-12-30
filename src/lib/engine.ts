@@ -213,6 +213,8 @@ export async function runGameTurn(
 
 ${NATURAL_SPOKEN_CHINESE_RULE}
 
+【原卡指令优先】若原卡的 system_prompt、post_history_instructions 或 description 规定了输出格式（例如每次回复末尾附状态栏、特定标记或固定段落），必须照做，并原样写进 narration 或 speech 中；原卡要求的篇幅优先于默认的句数建议。
+
 【当前状态】
 - 游戏：《${game.title}》
 - 当前地点：${currentLoc.name}（id: ${currentLoc.id}）
