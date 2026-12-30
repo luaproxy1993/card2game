@@ -1,5 +1,5 @@
 import type { GamePackage, ImportedCardRaw } from '../types';
-import { extractRawFromPromptText } from './compiler';
+import { cleanPromptTitle, extractRawFromPromptText } from './compiler';
 import { cleanDocxTitle, extractTextFromDocxFile } from './docxParser';
 
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
@@ -725,7 +725,7 @@ export async function parseUploadedCardFile(file: File): Promise<ImportedCardRaw
     const raw = extractRawFromPromptText(text);
     const fileTitle = cleanDocxTitle(file.name);
     if (!raw.name || raw.name === '未命名角色' || raw.name === '主角' || raw.name.length > 24) {
-      raw.name = fileTitle;
+      raw.name = cleanPromptTitle(fileTitle) || '未命名文游';
     }
     return raw;
   }
@@ -760,9 +760,9 @@ export async function parseUploadedCardFile(file: File): Promise<ImportedCardRaw
     if (!hasNamedField) {
       const fallback = file.name.replace(/\.(txt|md)$/i, '').slice(0, 24) || '未命名主角';
       if (heading) {
-        raw.name = heading[1].replace(/[#*]+$/, '').trim().slice(0, 24) || fallback;
+        raw.name = cleanPromptTitle(heading[1]).slice(0, 24) || cleanPromptTitle(fallback) || '未命名文游';
       } else if (raw.name === '未命名主角') {
-        raw.name = fallback;
+        raw.name = cleanPromptTitle(fallback) || '未命名文游';
       }
     }
 

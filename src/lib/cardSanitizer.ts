@@ -256,8 +256,8 @@ export function buildThreeActsFromOpening(
     } else {
       beats = [
         clean || `故事在${title}拉开序幕。`,
-        `${charName}出现在你的视野之中，命运的齿轮开始转动。`,
-        `面对眼前的${charName}，你的选择将决定接下来的一切。`,
+        charName === '旁白' ? '周围的人各自忙碌着，一连串新的事情正等着你。' : `${charName}出现在你的视野之中，命运的齿轮开始转动。`,
+        charName === '旁白' ? '接下来怎么走，取决于你现在的选择。' : `面对眼前的${charName}，你的选择将决定接下来的一切。`,
       ];
     }
   }

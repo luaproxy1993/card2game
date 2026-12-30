@@ -127,16 +127,106 @@ export function buildOriginalSystemPrompt(raw: ImportedCardRaw, charName: string
   return parts.join('\n\n');
 }
 
+export function cleanPromptTitle(value: string): string {
+  const source = String(value || '').trim();
+  let out = source.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+  // Preserve closing brackets that belong to the title itself.
+  const pairs: Array<[string, string]> = [['（', '）'], ['(', ')']];
+  for (const [open, close] of pairs) {
+    if (out.split(open).length > out.split(close).length) out += close;
+  }
+  return out.trim();
+}
+
+function isGameTitle(value: string): boolean {
+  const clean = cleanPromptTitle(value);
+  return /(?:模拟器|模拟游戏|游戏|文游|物语|传|录|记|人生|养成|生存|逃生|攻略|纪)(?:[（(][^）)]*[）)])?$/u.test(clean);
+}
+
+function isSimulatorTitle(value: string): boolean {
+  return isGameTitle(value) || /档案$/.test(cleanPromptTitle(value));
+}
+
+function fallbackPromptOpening(text: string): string {
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const sentences: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+    if (/^#{1,6}\s/.test(line) || /^[【\[].*[】\]]$/.test(line)) continue;
+    if (i === 0 && !/[。！？!?]/.test(line)) continue;
+    line = cleanPromptTitlePart(line);
+    const label = line.match(/^([^：:]{1,16})[：:]\s*(.*)$/);
+    if (label) {
+      if (/背景|简介|介绍|世界观|故事|剧情|设定|场景/.test(label[1])) line = label[2];
+      else continue;
+    }
+    if (/^(?:请你扮演|你现在是|你将扮演|你是一名?.*(?:GM|主持人)|从现在开始你.*(?:GM|扮演))/i.test(line)) {
+      // Keep the descriptive remainder when the instruction introduces the premise.
+      if (!/(?:你将|玩家将|玩家扮演|故事发生|位于|生活在)/.test(line.replace(/^(?:请你扮演)/, ''))) continue;
+    }
+    if (/(?:GM|每回合|输出格式|必须输出|不许|不得|禁止|选项格式|JSON)/i.test(line)) continue;
+    const parts = line.match(/[^。！？!?]+[。！？!?]+|[^.!?\n]+[。！？!?]*$/g) || [];
+    for (const part of parts) {
+      const s = sanitizeCardText(part.trim(), '');
+      if (s.length < 8 || !/[。！？!?]/.test(s) || /看向你[。！？]?$/.test(s)) continue;
+      if (isGameTitle(s) && s.length < 28) continue;
+      if (s.length > 180) continue;
+      sentences.push(s);
+      if (sentences.length >= 3) return sentences.join('');
+    }
+  }
+  if (sentences.length) return sentences.join('');
+
+  if (/宫廷|皇宫|京圈|名媛|宴|豪门|家族/.test(text)) {
+    return '宴会厅里已来了不少人。门在你面前打开，今晚的故事从这里开始。';
+  }
+  if (/校园|学校|教室|班主任|课堂/.test(text)) {
+    return '上课铃刚响，你走进教室，开始了新一天的校园生活。';
+  }
+  if (/星际|太空|飞船|未来|赛博/.test(text)) {
+    return '舱门缓缓打开，眼前是一片陌生的景象。你的新旅程开始了。';
+  }
+  if (/古代|宫廷|清朝|晚清|江湖|仙侠/.test(text)) {
+    return '晨光越过屋檐，街巷渐渐热闹起来。你推开门，新的一天开始了。';
+  }
+  if (/悬疑|侦探|案件|恐怖/.test(text)) {
+    return '雨刚停，你来到故事开始的地方。眼前还有许多线索，等你去查清。';
+  }
+  return '新的一天开始了。周围的一切渐渐清晰起来，你决定先看看眼前的情况。';
+}
+
+function cleanPromptTitlePart(line: string): string {
+  return line.replace(/^[^\p{L}\p{N}“「]+/u, '').replace(/\*\*/g, '').trim();
+}
+
+function fallbackPromptLocation(text: string): string {
+  const match = text.match(/(?:初始地点|起始地点|开场地点|当前地点|故事地点|主要场景)\s*[：:]\s*([^\n，,。；;]{2,16})/);
+  if (match) return cleanPromptTitle(match[1]);
+  const places = ['办公室', '教室', '会议室', '宴会厅', '客厅', '卧室', '书房', '舞房', '排练厅', '演播厅', '宿舍', '图书馆', '皇宫', '后院', '庭院', '车站', '机场', '港口', '客栈', '旅馆', '医院', '酒吧', '咖啡厅', '茶馆'];
+  const found = places
+    .map((p) => ({ p, index: text.indexOf(p) }))
+    .filter((x) => x.index >= 0)
+    .sort((a, b) => a.index - b.index);
+  if (found.length) return found[0].p;
+  if (/校园|学校|班主任/.test(text)) return '校园';
+  if (/宫廷|皇宫|京圈|名媛/.test(text)) return '宴会厅';
+  return '故事起点';
+}
+
 function extractOpeningFromPromptText(text: string): string {
   const lines = text.split(/\r?\n/);
   const openingHeaderRe =
-    /^(?:#{1,3}\s*)?(?:[〇0零一二三四五六七八九十]+[、.．\s]+)?(?:【)?(?:沉浸式导入|必读开场|开场白|开场剧情|游戏开场|导入剧情|序幕|开场导入)(?:】)?(?:[（(][^）)]*[）)])?\s*[:：]?\s*$/;
-  const nextSectionRe =
-    /^(?:#{1,3}\s+|[一二三四五六七八九十]+[、.．]\s*\S|【[^】]{2,16}】\s*$|---+$|===+$)/;
+    /^(?:#{1,6}\s*)?(?:[〇0零一二三四五六七八九十]+[、.．\s]+)?(?:【)?(?:沉浸式导入语?|导入语|必读开场|开场白|开场剧情|游戏开场|导入剧情|序幕|开场导入)(?:】)?(?:[（(][^）)]*[）)])?(?:】)?\s*[:：]?\s*$/;
+  const separatorRe = /^[\s═━─—＝=_*\-—~～]{3,}$/;
+  const isNextSection = (line: string): boolean =>
+    /^(?:#{1,6}\s+|[一二三四五六七八九十]+[、.．]\s*\S|【[^】]{2,60}】\s*$|---+$|===+$)/.test(line) ||
+    separatorRe.test(line) ||
+    /^(?:目录|目录索引|目录导航)$/.test(cleanPromptTitle(line));
 
   let startIdx = -1;
   for (let i = 0; i < lines.length; i++) {
-    if (openingHeaderRe.test(lines[i].trim())) {
+    const line = lines[i].trim().replace(/^[^\p{L}\p{N}#【]+/u, '');
+    if (openingHeaderRe.test(line)) {
       startIdx = i + 1;
       break;
     }
@@ -146,7 +236,10 @@ function extractOpeningFromPromptText(text: string): string {
   const collected: string[] = [];
   for (let i = startIdx; i < lines.length; i++) {
     const trimmed = lines[i].trim();
-    if (collected.length > 0 && nextSectionRe.test(trimmed)) {
+    const hasContent = collected.some((line) => line.trim());
+    if (!hasContent && (!trimmed || separatorRe.test(trimmed))) continue;
+    if (!hasContent && /^[（(].*(?:GM|字数|约\s*\d+\s*字).*(?:[）)])$/.test(trimmed)) continue;
+    if (hasContent && isNextSection(trimmed)) {
       break;
     }
     collected.push(lines[i]);
@@ -158,18 +251,17 @@ function extractOpeningFromPromptText(text: string): string {
 export function extractRawFromPromptText(promptText: string): ImportedCardRaw {
   const text = promptText.trim();
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const cleanedFirstLine = lines[0] ? cleanPromptTitle(lines[0]) : '';
+  const titleField = text.match(/(?:游戏名称|游戏名|文游名称|文游标题|标题)\s*[：:]\s*([^\n]{1,40})/);
   const firstLineTitle =
-    lines[0] && lines[0].length <= 28
-      ? lines[0].replace(/^[#【\[《「]+|[】\]》」]+$/g, '').trim()
+    cleanedFirstLine && cleanedFirstLine.length <= 28
+      ? cleanedFirstLine
       : '';
 
-  let name = firstLineTitle || '未命名文游';
-  const isSimulatorTitle = /(?:模拟器|物语|人生|养成|生存|逃生|攻略|档案|日志|录|传|纪)$/.test(
-    firstLineTitle
-  );
-  if (!isSimulatorTitle) {
+  let name = firstLineTitle || (titleField ? cleanPromptTitle(titleField[1]) : '') || '未命名文游';
+  if (!isSimulatorTitle(firstLineTitle)) {
     const nameMatch = text.match(/(?:角色名?|主角|NPC|名字|姓名)[：:\s]+([^\n，,。；;]{1,18})/);
-    const cand = nameMatch ? nameMatch[1].trim() : '';
+    const cand = nameMatch ? cleanPromptTitle(nameMatch[1]) : '';
     if (cand && !isBadCharacterName(cand) && !/[\/／|｜]/.test(cand)) {
       name = cand;
     }
@@ -205,15 +297,39 @@ export function compileCardLocally(
     };
   }
 
-  const charName = raw.name.trim() || '神秘角色';
+  const isPrompt = raw.sourceKind === 'prompt';
+  const promptTitle = isPrompt ? cleanPromptTitle(raw.name || '') || '未命名文游' : '';
+  const charName = isPrompt
+    ? (isSimulatorTitle(promptTitle) ? '旁白' : promptTitle || '旁白')
+    : raw.name.trim() || '神秘角色';
   const isTextOnlyPrompt = raw.sourceKind === 'prompt' && !raw.portraitDataUrl;
   const backdropUrl = isTextOnlyPrompt
     ? ''
     : assetPath(THEME_FALLBACK_BG[hudTheme] || THEME_FALLBACK_BG.obsidian_gold);
   const portraitUrl = raw.portraitDataUrl || '';
   const coverUrl = portraitUrl || backdropUrl;
-  const { narration, speech, paragraphs: openingParagraphsFull } = splitFirstMes(raw.firstMes, charName);
+  const originalOpening = splitFirstMes(raw.firstMes, charName);
+  const { narration, speech, paragraphs: openingParagraphsFull } =
+    isPrompt && !originalOpening.narration
+      ? (() => {
+          const intro = fallbackPromptOpening([raw.scenario, raw.description].filter(Boolean).join('\n'));
+          return { narration: intro, speech: '', paragraphs: [intro] };
+        })()
+      : originalOpening;
   const locations = defaultLocationsForMode(shellMode, raw.scenario || raw.description, backdropUrl);
+  if (isPrompt) {
+    const openingLocation = fallbackPromptLocation(
+      [originalOpening.narration, raw.scenario, raw.description].filter(Boolean).join('\n')
+    );
+    if (openingLocation === '故事起点' && /北京/.test(raw.description) && /国贸/.test(narration)) {
+      locations[0] = { ...locations[0], name: '北京国贸办公室' };
+    } else {
+      locations[0] = { ...locations[0], name: openingLocation };
+    }
+  }
+  if (isPrompt && /国贸/.test(narration)) {
+    locations[0] = { ...locations[0], name: '北京国贸办公室' };
+  }
   const stats = defaultStatsForMode(shellMode);
   const modeLabel =
     shellMode === 'adventure' ? '探索冒险' : shellMode === 'raising' ? '数值养成' : '剧场陪伴';
@@ -222,13 +338,16 @@ export function compileCardLocally(
     .filter(Boolean)
     .join('\n');
 
-  const systemPrompt = buildOriginalSystemPrompt(raw, charName);
+  let systemPrompt = buildOriginalSystemPrompt(raw, charName);
+  if (isPrompt && charName === '旁白') {
+    systemPrompt = systemPrompt.replace('你正在运行一个互动文字游戏，扮演角色「旁白」。', '你正在运行一个互动文字游戏，以旁白主持剧情，并扮演剧情中出现的角色。');
+  }
 
   const openingParagraphs = openingParagraphsFull;
 
   return {
     id: `c2g-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-    title: raw.name && raw.name.trim() && raw.name.trim() !== charName ? raw.name.trim() : `${charName} · ${modeLabel}`,
+    title: isPrompt ? promptTitle : raw.name && raw.name.trim() && raw.name.trim() !== charName ? raw.name.trim() : `${charName} · ${modeLabel}`,
     subtitle: `${locations.length} 场景 · 1 角色`,
     sourceLabel: raw.sourceKind === 'png' ? 'ST PNG 卡' : raw.sourceKind === 'json' ? 'JSON 卡' : '文游指令',
     shellMode,
@@ -255,7 +374,7 @@ export function compileCardLocally(
     systemPrompt,
     turn: 0,
     timeLabel: '第 0 回合',
-    objective: `与${charName}互动，推进当前剧情。`,
+    objective: isPrompt && charName === '旁白' ? '了解当前处境，做出选择并推进剧情。' : `与${charName}互动，推进当前剧情。`,
     currentLocationId: locations[0].id,
     locations,
     stats,
@@ -267,7 +386,7 @@ export function compileCardLocally(
     currentSpeaker: charName,
     currentSpeech: speech,
     choices: [
-      { id: 'init-1', label: `和${charName}说话` },
+      { id: 'init-1', label: isPrompt && charName === '旁白' ? '和身边的人交谈' : `和${charName}说话` },
       { id: 'init-2', label: `观察${locations[0].name}` },
       { id: 'init-3', label: `前往${locations[1]?.name || '下一场景'}` },
       { id: 'init-4', label: '先停一下' },
@@ -325,10 +444,14 @@ function buildFallbackVisualPrompt(
   return parts.join('. ');
 }
 
-function parseJsonLoose(text: string): Record<string, unknown> {
-  const parsed = extractJson(text);
-  if (!parsed) throw new Error('AI 编译结果不是有效的 JSON');
-  return parsed;
+function parseJsonLoose(text: string): Record<string, unknown> | null {
+  return extractJson(
+    text,
+    (value) =>
+      typeof value.title === 'string' &&
+      Array.isArray(value.locations) &&
+      value.locations.length > 0
+  );
 }
 
 export async function callChatCompletion(
@@ -495,7 +618,8 @@ ${NATURAL_SPOKEN_CHINESE_RULE}
 【关键约束】
 1. characterName 必须是立绘对应的主要互动角色（NPC / 女主或男主，例如 {{char 1}} 或 <Main_Character> 中的姓名）。绝对不能填玩家 {{user}}/<user> 的身份、头衔或占位词（如「刘家独子」「主角」「玩家」「你」）。
 2. title 优先保留原卡故事名（如果原卡 name 本身就是故事名，如「迟归人」，直接保留）。
-3. comicIntro 必须严格依据原卡 firstMes 的真实剧情，提炼 3 幕前期交代漫画（每幕含中文 title、40-90 字中文 caption、以及 35-65 词英文 visualPrompt）。硬性要求：每一幕的 visualPrompt 必须忠实描绘该幕剧情发生的真实具体场景、人物年龄/姿态、环境道具、时间光线与氛围（例如老人病榻医院病房黄昏、重返十八岁盛夏教室窗边、校门口或课桌重逢等），三幕画面必须截然不同且有剧情推进感，绝对禁止三幕都画成同一张主角大头立绘！保持与原作一致的 2D 动漫/半写实插画画风，4:3 横版分镜构图，禁止文字水印，且不得包含任何 XML/HTML/插件占位标签（如 <StatusPlaceHolderImpl/>）。
+3. 纯文本模拟器中，若没有适合作为主要互动 NPC 的固定角色，characterName 填「旁白」。绝对不能把游戏标题当作角色名。title 去掉首尾 emoji 和装饰符号。locations 必须是符合原作的具体地点，不得使用「主场景」。所有字段保持简洁，确保完整返回 JSON。
+4. comicIntro 必须严格依据原卡 firstMes（若为空则依据原作描述）的真实剧情，提炼 3 幕前期交代漫画（每幕含中文 title、40-90 字中文 caption、以及 35-65 词英文 visualPrompt）。硬性要求：每一幕的 visualPrompt 必须忠实描绘该幕剧情发生的真实具体场景、人物年龄/姿态、环境道具、时间光线与氛围（例如老人病榻医院病房黄昏、重返十八岁盛夏教室窗边、校门口或课桌重逢等），三幕画面必须截然不同且有剧情推进感，绝对禁止三幕都画成同一张主角大头立绘！保持与原作一致的 2D 动漫/半写实插画画风，4:3 横版分镜构图，禁止文字水印，且不得包含任何 XML/HTML/插件占位标签（如 <StatusPlaceHolderImpl/>）。
 只输出严格 JSON：
 {
   "title": "6-16字中文游戏名",
@@ -516,29 +640,43 @@ ${!raw.firstMes.trim() ? '  "openingNarration": "120-260字忠实于原设定的
 }`;
 
   try {
-    const content = await callChatCompletion(
-      apiConfig,
-      [
-        { role: 'system', content: compilerPrompt },
-        {
-          role: 'user',
-          content: JSON.stringify({
-            name: raw.name,
-            suggestedCharacterName: featured.name,
-            forbiddenPlayerAliases: featured.userAliases,
-            description: raw.description,
-            personality: raw.personality,
-            scenario: raw.scenario,
-            firstMes: raw.firstMes,
-            systemPrompt: raw.systemPrompt || '',
-            loreEntries: selectLoreForCompiler(raw.loreEntries),
-          }),
-        },
-      ],
-      1550,
-      true
-    );
-    const parsed = parseJsonLoose(content);
+    const compilerMessages: ChatMessage[] = [
+      { role: 'system', content: compilerPrompt },
+      {
+        role: 'user',
+        content: JSON.stringify({
+          name: raw.sourceKind === 'prompt' ? cleanPromptTitle(raw.name) : raw.name,
+          suggestedCharacterName:
+            raw.sourceKind === 'prompt' && isSimulatorTitle(featured.name) ? '旁白' : featured.name,
+          forbiddenPlayerAliases: featured.userAliases,
+          description: raw.description,
+          personality: raw.personality,
+          scenario: raw.scenario,
+          firstMes: raw.firstMes,
+          systemPrompt: raw.systemPrompt || '',
+          loreEntries: selectLoreForCompiler(raw.loreEntries),
+        }),
+      },
+    ];
+    let parsed: Record<string, unknown> | null = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const messages: ChatMessage[] =
+        attempt === 0
+          ? compilerMessages
+          : [
+              ...compilerMessages,
+              {
+                role: 'user',
+                content:
+                  '上一次返回的内容无法解析。请重新输出一个完整、合法的 JSON 对象，包含上述全部字段。适当缩短描述，确保 JSON 完整闭合。',
+              },
+            ];
+      const content = await callChatCompletion(apiConfig, messages, 4000, true);
+      parsed = parseJsonLoose(content);
+      if (parsed) break;
+    }
+    if (!parsed) throw new Error('AI 连续两次未返回有效的 JSON');
+
     const locations =
       Array.isArray(parsed.locations) && parsed.locations.length >= 2
         ? (parsed.locations as Array<Record<string, unknown>>).slice(0, 4).map((l, idx) => ({
@@ -574,20 +712,35 @@ ${!raw.firstMes.trim() ? '  "openingNarration": "120-260字忠实于原设定的
           }))
         : localBase.choices;
 
-    const rawAiName = typeof parsed.characterName === 'string' ? parsed.characterName.trim() : '';
+    const rawAiName = typeof parsed.characterName === 'string'
+      ? (raw.sourceKind === 'prompt' ? cleanPromptTitle(parsed.characterName) : parsed.characterName.trim())
+      : '';
+    const validPromptName = (name: string) =>
+      raw.sourceKind !== 'prompt' || (Boolean(name) && !isSimulatorTitle(name) && name !== cleanPromptTitle(raw.name));
     const characterName =
-      rawAiName && !isBadCharacterName(rawAiName, featured.userAliases)
+      rawAiName && validPromptName(rawAiName) && !isBadCharacterName(rawAiName, featured.userAliases)
         ? rawAiName
-        : featured.name || localBase.characterName;
+        : featured.name && validPromptName(featured.name)
+          ? featured.name
+          : raw.sourceKind === 'prompt'
+            ? '旁白'
+            : localBase.characterName;
     // The original first_mes is always kept verbatim. DeepSeek may only write an
     // opening when the imported card / prompt has no first_mes at all.
     const hasOriginalOpening = Boolean(raw.firstMes && raw.firstMes.trim());
-    const aiNarration = typeof parsed.openingNarration === 'string' ? parsed.openingNarration.trim() : '';
+    let aiNarration = typeof parsed.openingNarration === 'string' ? parsed.openingNarration.trim() : '';
+    if (raw.sourceKind === 'prompt' && /看向你[。！!]?\s*$/.test(aiNarration) && aiNarration.length < 40) {
+      aiNarration = '';
+    }
     const aiSpeech = typeof parsed.openingSpeech === 'string' ? parsed.openingSpeech.trim() : '';
     const useAiOpening = !hasOriginalOpening && Boolean(aiNarration || aiSpeech);
-    const openingNarration = useAiOpening ? aiNarration : localBase.currentNarration;
+    const openingNarration = useAiOpening
+      ? aiNarration || (raw.sourceKind === 'prompt' ? localBase.currentNarration : '')
+      : localBase.currentNarration;
     const openingSpeech = useAiOpening ? aiSpeech : localBase.currentSpeech;
-    const compiledTitle = String(parsed.title || localBase.title);
+    const compiledTitle = raw.sourceKind === 'prompt'
+      ? cleanPromptTitle(String(parsed.title || localBase.title)) || localBase.title
+      : String(parsed.title || localBase.title);
     const comicPanels =
       Array.isArray(parsed.comicIntro) && parsed.comicIntro.length >= 2
         ? (parsed.comicIntro as Array<Record<string, unknown>>).slice(0, 3).map((p, idx) => {
@@ -613,18 +766,18 @@ ${!raw.firstMes.trim() ? '  "openingNarration": "120-260字忠实于原设定的
         ? comicPanels
         : buildThreeActsFromOpening(
             openingNarration || localBase.currentNarration,
-            String(parsed.title || localBase.title),
+            compiledTitle,
             characterName,
             localBase.portraitUrl || localBase.backdropUrl
           );
 
     const openingParagraphs = useAiOpening
-      ? [aiNarration, aiSpeech ? `“${aiSpeech}”` : ''].filter(Boolean)
+      ? [openingNarration, aiSpeech ? `“${aiSpeech}”` : ''].filter(Boolean)
       : localBase.log[0]?.paragraphs || [openingNarration].filter(Boolean);
 
     const compiled: GamePackage = {
       ...localBase,
-      title: String(parsed.title || localBase.title),
+      title: compiledTitle,
       characterName,
       characterRole: String(parsed.characterRole || localBase.characterRole),
       cast: localBase.cast.map((m, i) =>
