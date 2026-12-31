@@ -219,7 +219,7 @@ let cachedShowcase: GamePackage[] | null = null;
 export async function loadShowcaseGames(): Promise<GamePackage[]> {
   if (cachedShowcase) return cachedShowcase;
   const url = assetPath('showcase/catalog.json');
-  const resp = await fetch(url);
+  const resp = await fetch(url, { cache: 'no-cache' });
   if (!resp.ok) throw new Error('无法加载示范游戏目录');
   const rawList = (await resp.json()) as RawCatalogGame[];
   cachedShowcase = rawList.map(convertCatalogItem);

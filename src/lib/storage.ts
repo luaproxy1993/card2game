@@ -1,4 +1,5 @@
 import type { ApiConfig, GamePackage, SaveSlot } from '../types';
+import { migrateHogwartsAssets } from './hogwartsMigration';
 
 const SAVES_KEY = 'card2game_saves_v2';
 const USER_GAMES_KEY = 'card2game_user_games_v2';
@@ -75,7 +76,7 @@ export function loadUserGames(): GamePackage[] {
     const raw = localStorage.getItem(USER_GAMES_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as GamePackage[];
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed) ? parsed.map(migrateHogwartsAssets) : [];
   } catch {
     return [];
   }
@@ -98,7 +99,7 @@ export function loadSaveSlots(): SaveSlot[] {
     const raw = localStorage.getItem(SAVES_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as SaveSlot[];
-    return Array.isArray(parsed) ? parsed.sort((a, b) => b.savedAt - a.savedAt) : [];
+    return Array.isArray(parsed) ? parsed.map((slot) => ({ ...slot, snapshot: migrateHogwartsAssets(slot.snapshot) })).sort((a, b) => b.savedAt - a.savedAt) : [];
   } catch {
     return [];
   }

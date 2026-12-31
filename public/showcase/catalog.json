@@ -105,7 +105,7 @@
         "speechStyle": "",
         "bust": "showcase/game-0d2c41dc/bust_main.webp",
         "homeScene": "scene_1",
-        "idleLoop": "showcase/game-0d2c41dc/idle_mcgonagall_sbs.mp4",
+        "idleLoop": "showcase/game-0d2c41dc/idle_mcgonagall_illustrated_sbs.mp4",
         "idleKind": "sbs"
       },
       {
@@ -115,7 +115,9 @@
         "personality": "十一岁，深红长发，绿眼睛明亮，穿格兰芬多红金长袍，神情认真而温和。说话条理清晰，带麻瓜出身的好奇与倔强，对朋友忠诚，对不公直言。",
         "speechStyle": "",
         "bust": "showcase/game-0d2c41dc/bust_npc_2.webp",
-        "homeScene": "scene_1"
+        "homeScene": "scene_1",
+        "idleLoop": "showcase/game-0d2c41dc/idle_lily_illustrated_sbs.mp4",
+        "idleKind": "sbs"
       },
       {
         "id": "npc_3",
@@ -125,7 +127,7 @@
         "speechStyle": "",
         "bust": "showcase/game-0d2c41dc/bust_npc_3.webp",
         "homeScene": "scene_1",
-        "idleLoop": "showcase/game-0d2c41dc/idle_snape_sbs.mp4",
+        "idleLoop": "showcase/game-0d2c41dc/idle_snape_illustrated_sbs.mp4",
         "idleKind": "sbs"
       },
       {
@@ -135,7 +137,9 @@
         "personality": "十一岁，黑发微卷，灰眼睛带笑，穿格兰芬多长袍，姿态随意，神情桀骜。说话轻快带嘲弄，英式俚语多，对家族规矩满不在乎。",
         "speechStyle": "",
         "bust": "showcase/game-0d2c41dc/bust_npc_4.webp",
-        "homeScene": "scene_1"
+        "homeScene": "scene_1",
+        "idleLoop": "showcase/game-0d2c41dc/idle_sirius_illustrated_sbs.mp4",
+        "idleKind": "sbs"
       },
       {
         "id": "npc_5",
@@ -154,7 +158,7 @@
         "speechStyle": "",
         "bust": "showcase/game-0d2c41dc/bust_npc_6.webp",
         "homeScene": "scene_1",
-        "idleLoop": "showcase/game-0d2c41dc/idle_hagrid_sbs.mp4",
+        "idleLoop": "showcase/game-0d2c41dc/idle_hagrid_illustrated_sbs.mp4",
         "idleKind": "sbs"
       },
       {

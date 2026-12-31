@@ -1,4 +1,5 @@
 import type { GamePackage, LogEntry, SaveSlot, StatDef } from '../types';
+import { migrateHogwartsAssets } from './hogwartsMigration';
 
 /**
  * Local-first storage (IndexedDB `card2game_local_v1`).
@@ -183,9 +184,14 @@ export async function migrateLegacyLocalStorage(): Promise<void> {
   }
 }
 
+function migrateWork(work: LocalWork): LocalWork {
+  const game = migrateHogwartsAssets(work.game);
+  return game === work.game ? work : { ...work, game };
+}
+
 export async function listWorks(): Promise<LocalWork[]> {
   try {
-    const all = await getAll<LocalWork>(WORKS);
+    const all = (await getAll<LocalWork>(WORKS)).map(migrateWork);
     return all.sort((a, b) => (b.lastPlayedAt || b.updatedAt) - (a.lastPlayedAt || a.updatedAt));
   } catch {
     return [];
@@ -194,7 +200,8 @@ export async function listWorks(): Promise<LocalWork[]> {
 
 export async function getWork(id: string): Promise<LocalWork | undefined> {
   try {
-    return await getOne<LocalWork>(WORKS, id);
+    const work = await getOne<LocalWork>(WORKS, id);
+    return work ? migrateWork(work) : work;
   } catch {
     return undefined;
   }
@@ -249,7 +256,8 @@ export async function deleteWork(id: string): Promise<LocalWork[]> {
 
 export async function getPlaySave(gameId: string): Promise<PlaySaveState | undefined> {
   try {
-    return await getOne<PlaySaveState>(SAVES, gameId);
+    const save = await getOne<PlaySaveState>(SAVES, gameId);
+    return save ? { ...save, snapshot: migrateHogwartsAssets(save.snapshot) } : save;
   } catch {
     return undefined;
   }
@@ -257,7 +265,7 @@ export async function getPlaySave(gameId: string): Promise<PlaySaveState | undef
 
 export async function listPlaySaves(): Promise<PlaySaveState[]> {
   try {
-    return await getAll<PlaySaveState>(SAVES);
+    return (await getAll<PlaySaveState>(SAVES)).map((save) => ({ ...save, snapshot: migrateHogwartsAssets(save.snapshot) }));
   } catch {
     return [];
   }

@@ -33,6 +33,7 @@ import {
 } from './lib/pixverseIdle';
 import { buildStandaloneHtml } from './lib/htmlExporter';
 import { loadShowcaseGames } from './lib/showcaseLoader';
+import { migrateHogwartsAssets } from './lib/hogwartsMigration';
 import {
   buildSaveFile,
   deletePlaySave,
@@ -90,7 +91,13 @@ export const App: React.FC = () => {
   const [userGames, setUserGames] = useState<GamePackage[]>(() => loadUserGames());
   const [loadingLibrary, setLoadingLibrary] = useState(true);
 
-  const [activeGame, setActiveGame] = useState<GamePackage | null>(null);
+  const [activeGame, setActiveGameState] = useState<GamePackage | null>(null);
+  const setActiveGame = useCallback((action: React.SetStateAction<GamePackage | null>) => {
+    setActiveGameState((prev) => {
+      const next = typeof action === 'function' ? action(prev) : action;
+      return next ? migrateHogwartsAssets(next) : next;
+    });
+  }, []);
   const [cloudContext, setCloudContext] = useState<{ id: string; editToken: string } | null>(null);
   const [apiConfig, setApiConfig] = useState<ApiConfig>(() => loadApiConfig());
   const [saveSlots, setSaveSlots] = useState<SaveSlot[]>(() => loadSaveSlots());
