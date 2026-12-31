@@ -3,6 +3,8 @@ import { ApiSettingsModal } from './components/ApiSettingsModal';
 import { CreatorView } from './components/CreatorView';
 import { EditorDrawer } from './components/EditorDrawer';
 import { LibraryView } from './components/LibraryView';
+import { ExternalPlayStage } from './components/ExternalPlayStage';
+import { loadExternalDemos, type ExternalDemo } from './lib/externalDemos';
 import { MyWorksView } from './components/MyWorksView';
 import { QuotaExhaustedModal } from './components/QuotaExhaustedModal';
 import { SiteNav, type SiteTab } from './components/SiteNav';
@@ -90,6 +92,8 @@ export const App: React.FC = () => {
   const [showcaseGames, setShowcaseGames] = useState<GamePackage[]>([]);
   const [userGames, setUserGames] = useState<GamePackage[]>(() => loadUserGames());
   const [loadingLibrary, setLoadingLibrary] = useState(true);
+  const [externalDemos, setExternalDemos] = useState<ExternalDemo[]>([]);
+  const [activeExternalDemo, setActiveExternalDemo] = useState<ExternalDemo | null>(null);
 
   const [activeGame, setActiveGameState] = useState<GamePackage | null>(null);
   const setActiveGame = useCallback((action: React.SetStateAction<GamePackage | null>) => {
@@ -162,6 +166,12 @@ export const App: React.FC = () => {
     const userOnly = [...workMap.values()].filter((g) => !showcaseIds.has(g.id));
     return [...userOnly, ...showcaseMerged];
   }, [userGames, works, showcaseGames]);
+
+  useEffect(() => {
+    void loadExternalDemos()
+      .then((list) => setExternalDemos(list))
+      .catch(() => setExternalDemos([]));
+  }, []);
 
   useEffect(() => {
     if (!toastMsg) return;
@@ -816,6 +826,7 @@ export const App: React.FC = () => {
   };
 
   const navigate = (tab: SiteTab) => {
+    setActiveExternalDemo(null);
     if (window.location.hash.startsWith('#studio=')) {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
     }
@@ -880,6 +891,8 @@ export const App: React.FC = () => {
       {view === 'library' && (
         <LibraryView
           games={showcaseGames}
+          externalDemos={externalDemos}
+          onPlayExternal={(d) => setActiveExternalDemo(d)}
           loading={loadingLibrary}
           isLiveApi={isLiveApi}
           onPlay={handlePlayGame}
@@ -1034,6 +1047,9 @@ export const App: React.FC = () => {
         <div className="c2g-toast" role="status">
           {toastMsg}
         </div>
+      )}
+      {activeExternalDemo && view === 'library' && (
+        <ExternalPlayStage demo={activeExternalDemo} onBack={() => setActiveExternalDemo(null)} />
       )}
     </>
   );

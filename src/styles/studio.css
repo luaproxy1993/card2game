@@ -1866,3 +1866,242 @@ a {
     font-size: 10.5px;
   }
 }
+
+
+/* ---------- Showcase category badges, filters & non-standard demo cards ---------- */
+.showcase-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.showcase-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(184, 143, 123, 0.42);
+  background: rgba(255, 250, 243, 0.9);
+  color: #5c4d45;
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.showcase-filter:hover {
+  border-color: rgba(168, 56, 37, 0.45);
+  color: #241c19;
+}
+
+.showcase-filter.active {
+  background: #241c19;
+  border-color: #241c19;
+  color: #faf6f0;
+}
+
+.showcase-filter-count {
+  font-size: 11px;
+  font-weight: 700;
+  opacity: 0.72;
+}
+
+.item-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 0 0 4px;
+}
+
+.item-title-row h3 {
+  margin: 0;
+}
+
+.cat-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.cat-badge.cat-text {
+  background: rgba(166, 66, 45, 0.1);
+  color: #8f3a28;
+  border: 1px solid rgba(166, 66, 45, 0.22);
+}
+
+.cat-badge.cat-demo {
+  background: rgba(47, 84, 92, 0.1);
+  color: #2b5560;
+  border: 1px solid rgba(47, 84, 92, 0.26);
+}
+
+.item-external {
+  background: linear-gradient(90deg, rgba(47, 84, 92, 0.045), transparent 60%);
+}
+
+.item-main-clickable {
+  cursor: pointer;
+  border-radius: 12px;
+}
+
+.item-main-clickable:focus-visible {
+  outline: 2px solid rgba(168, 56, 37, 0.55);
+  outline-offset: 3px;
+}
+
+.cover.cover-demo {
+  width: 112px;
+  height: 70px;
+  border-radius: 10px;
+  background: #1d1714;
+}
+
+.btn-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  text-decoration: none;
+}
+
+@media (max-width: 520px) {
+  .cover.cover-demo {
+    width: 96px;
+    height: 60px;
+  }
+}
+
+/* ---------- In-app stage for external playable demos ---------- */
+.ext-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  background: #14100e;
+  color: #faf6f0;
+}
+
+.ext-stage-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: calc(8px + env(safe-area-inset-top)) 12px 8px;
+  border-bottom: 1px solid rgba(184, 143, 123, 0.28);
+  background: rgba(28, 22, 19, 0.96);
+}
+
+.ext-stage-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  min-height: 34px;
+  padding: 5px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(250, 246, 240, 0.18);
+  background: rgba(250, 246, 240, 0.06);
+  color: #faf6f0;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.ext-stage-btn:hover {
+  background: rgba(250, 246, 240, 0.14);
+}
+
+.ext-stage-icon {
+  padding: 5px 9px;
+}
+
+.ext-stage-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.ext-stage-name {
+  font-family: var(--fw-serif);
+  font-size: 15.5px;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ext-stage .cat-badge.cat-demo {
+  background: rgba(250, 246, 240, 0.1);
+  color: #f3e6d8;
+  border-color: rgba(250, 246, 240, 0.22);
+}
+
+.ext-stage-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.ext-stage-frame {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  background: #0b0908;
+}
+
+.ext-stage-frame iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+  background: #0b0908;
+}
+
+.ext-stage-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: rgba(250, 246, 240, 0.78);
+  font-size: 13.5px;
+  pointer-events: none;
+}
+
+.ext-stage-loading img {
+  width: min(320px, 70vw);
+  border-radius: 14px;
+  opacity: 0.85;
+  box-shadow: 0 18px 50px -20px rgba(0, 0, 0, 0.8);
+}
+
+@media (max-width: 520px) {
+  .ext-stage-name {
+    font-size: 14px;
+  }
+  .ext-stage .cat-badge {
+    display: none;
+  }
+  .ext-stage-btn span {
+    font-size: 12.5px;
+  }
+}
