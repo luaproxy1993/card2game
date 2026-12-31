@@ -1,0 +1,42 @@
+[
+  {
+    "id": "ext-zamn-voxel-90s",
+    "title": "邻居快跑！僵尸来了",
+    "category": "双摇杆动作",
+    "description": "90 年代微体素双摇杆射击，5 关竖屏清怪，支持键鼠与触屏",
+    "url": "https://luaproxy1993.github.io/zamn-voxel-90s/",
+    "cover": "showcase/external/zamn-voxel-90s.webp"
+  },
+  {
+    "id": "ext-nomad-warm-rv",
+    "title": "NOMAD-09 房车模拟器",
+    "category": "场景陪伴",
+    "description": "8 个动态雨夜舱室，煮咖啡、撸猫、听音乐、收听短波",
+    "url": "https://nomad-warm-rv.pages.dev/",
+    "cover": "showcase/external/nomad-warm-rv.webp"
+  },
+  {
+    "id": "ext-doki-rainy-camp",
+    "title": "把 OC 们放进营地！",
+    "category": "多角色空间",
+    "description": "3D 雨夜营地与 4 位原创角色，5 个机位围炉听雨对话",
+    "url": "https://doki-rainy-camp.pages.dev/",
+    "cover": "showcase/external/doki-rainy-camp.webp"
+  },
+  {
+    "id": "ext-doki-deck-nomad-camp",
+    "title": "雨夜房车与营地",
+    "category": "双卡卡组",
+    "description": "房车与营地两张卡牌串联而成的共享世界，角色跨卡串门、音乐不断线",
+    "url": "https://doki-deck-nomad-camp.pages.dev/",
+    "cover": "showcase/external/doki-deck-nomad-camp.webp"
+  },
+  {
+    "id": "ext-isle-of-the-dead-1883",
+    "title": "死亡岛 1883",
+    "category": "3D 油画漫游",
+    "description": "勃克林《死亡岛》交互式 3D + 3DGS 油画世界，自由漫游与光影探索",
+    "url": "https://luaproxy1993.github.io/isle-of-the-dead-3dgs/",
+    "cover": "showcase/external/isle-of-the-dead-1883.webp"
+  }
+]
